@@ -244,7 +244,7 @@ export function tree(t, opts) {
       d = `M${b.x},${b.y + 42} C${b.x},${my + 20} ${a.x},${my + 20} ${a.x},${a.y - 9}`;
     } else {
       // A source at the same stratum or below: time runs in a circle.
-      if (k === 'sync') k = 'loop';
+      if (k === 'sync' && a.layer !== LAST) k = 'loop';
       const bend = Math.max(40, Math.abs(a.x - b.x) / 2);
       d = `M${a.x + 9},${a.y} C${a.x + bend},${a.y - 34} ${b.x + bend},${b.y - 34} ${b.x + 9},${b.y}`;
     }
