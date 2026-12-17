@@ -207,7 +207,7 @@ func (a *Auditor) snapClient(c *Client, st state, worst map[string]string, withP
 // unlisted, or "" without a policy.
 func (a *Auditor) policyState(s *Server) string {
 	p := a.opts.Policy
-	if p == nil || len(p.Servers) == 0 {
+	if p == nil || len(p.Servers) == 0 || s.Replies == 0 {
 		return ""
 	}
 	if _, ok := p.Server(s.Addr); ok {
