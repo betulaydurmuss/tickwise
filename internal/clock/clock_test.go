@@ -356,6 +356,39 @@ max-distance 100ms
 auth symmetric
 `
 
+func TestPolicy(t *testing.T) {
+	pol, err := policy.Load(strings.NewReader(sitePolicy), "site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld(t, func(o *Options) { o.Policy = pol })
+	for i := range 5 {
+		at := time.Duration(i) * 64 * time.Second
+		w.exchange(at, c1, s1, 20*time.Millisecond, 2*time.Millisecond, srv{auth: true})
+		w.exchange(at, c1, s2, 20*time.Millisecond, 2*time.Millisecond, srv{stratum: 3, auth: true, rootDel: 300 * time.Millisecond})
+		w.exchange(at, c2, s3, 0, 20*time.Millisecond, srv{})
+	}
+	fs := w.a.Findings()
+	has(t, fs, "offset", c1.String())
+	has(t, fs, "unknown-server", s3.String())
+	has(t, fs, "policy-drift", s2.String())
+	has(t, fs, "root-distance", s2.String())
+	has(t, fs, "delay", c2.String())
+	hasNot(t, fs, "no-auth")
+	s, _ := w.a.Server(s1)
+	if s.Name != "ntp1" || s.Label() != "ntp1" || s.Policy != "listed" || s.Auth != "symmetric" {
+		t.Fatalf("%+v", s)
+	}
+	if s, _ := w.a.Server(s3); s.Policy != "unlisted" {
+		t.Fatal(s.Policy)
+	}
+	// c3 asks a listed server without authentication.
+	w.exchange(400*time.Second, c3, s1, 0, 2*time.Millisecond, srv{})
+	if f := has(t, w.a.Findings(), "no-auth", c3.String()); !strings.Contains(f.Detail, "with no authentication; the policy requires symmetric") {
+		t.Fatal(f.Detail)
+	}
+}
+
 func TestFormatting(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		500 * time.Microsecond: "500µs", 2500 * time.Microsecond: "2.50ms", 250 * time.Millisecond: "250ms", 1500 * time.Millisecond: "1.50s",
