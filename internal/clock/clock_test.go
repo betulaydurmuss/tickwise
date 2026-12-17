@@ -245,6 +245,33 @@ func TestFalsetickerAndClockError(t *testing.T) {
 	}
 }
 
+func TestKissAndUnsynced(t *testing.T) {
+	w := newWorld(t, nil)
+	w.exchange(0, c1, s1, 0, time.Millisecond, srv{kiss: "RATE"})
+	w.exchange(time.Second, c2, s1, 0, time.Millisecond, srv{kiss: "DENY"})
+	w.exchange(2*time.Second, c2, s1, 0, time.Millisecond, srv{kiss: "RSTR"})
+	w.exchange(3*time.Second, c3, s1, 0, time.Millisecond, srv{kiss: "INIT"})
+	for i := range 3 {
+		w.exchange(time.Duration(4+i)*time.Second, c3, s2, 0, time.Millisecond, srv{stratum: 16, leap: ntp.LeapUnsync})
+	}
+	fs := w.a.Findings()
+	has(t, fs, "kiss-rate", c1.String())
+	if f := has(t, fs, "kiss-deny", c2.String()); f.Count != 2 || !strings.Contains(f.Detail, "RSTR") {
+		t.Fatalf("%+v", f)
+	}
+	has(t, fs, "kiss", c3.String())
+	if f := has(t, fs, "unsynced-server", s2.String()); f.Count != 3 {
+		t.Fatal(f.Count)
+	}
+	s, _ := w.a.Server(s1)
+	if s.Kisses["DENY"] != 1 || s.Kisses["RSTR"] != 1 || s.Samples != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if w.a.Summary().HasConsensus {
+		t.Fatal("no sample should count")
+	}
+}
+
 const sitePolicy = `server 192.0.2.1 name ntp1 stratum 2
 server 192.0.2.2 name ntp2 stratum 2
 max-offset 10ms
