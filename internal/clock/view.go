@@ -138,6 +138,10 @@ func (a *Auditor) snapServer(s *Server, st state, worst map[string]string, withP
 	v.Clients = len(s.clients)
 	v.Policy = a.policyState(s)
 	v.Upstream = a.upstream(s)
+	if up, err := netip.ParseAddr(v.Upstream); err == nil && up.Is6() {
+		// The reference ID of an IPv6 upstream is a hash of its address.
+		v.RefID = v.Upstream + " (hash)"
+	}
 	if off, ok := st.serverOff[s.Addr]; ok {
 		v.HasOffset, v.Offset = true, off
 	}
