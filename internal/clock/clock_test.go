@@ -2,6 +2,7 @@ package clock
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -430,6 +431,57 @@ func TestServerState(t *testing.T) {
 	}
 	if ss := w.a.Servers(); ss[0].Addr != s1 {
 		t.Fatal("stratum 1 first")
+	}
+}
+
+func TestMessagesOfEveryKind(t *testing.T) {
+	w := newWorld(t, nil)
+	b1, b2 := addr("192.0.2.50"), addr("192.0.2.51")
+	// Malformed, old and odd messages.
+	w.send(0, c1, s1, 40000, ntp.Port, nil)
+	w.send(time.Second, c1, s1, 40000, ntp.Port, make([]byte, 48))                                               // mode 0
+	w.send(2*time.Second, c1, s1, 40000, ntp.Port, append([]byte{0x3b}, make([]byte, 47)...))                    // version 7
+	w.send(3*time.Second, c1, s1, 40000, ntp.Port, ntp.Message{Version: 4, Mode: ntp.ModeClient}.Marshal()[:30]) // short
+	w.send(4*time.Second, s2, c2, ntp.Port, 40000, []byte{0x16, 0x00})                                           // short control
+	w.send(5*time.Second, s2, c2, ntp.Port, 40000, []byte{0x17, 0x00})                                           // short private
+	w.send(6*time.Second, c3, s1, 40000, ntp.Port, ntp.Message{Version: 2, Mode: ntp.ModeClient, Xmit: 1}.Marshal())
+	w.send(7*time.Second, s3, addr("192.0.2.255"), ntp.Port, ntp.Port, ntp.Message{Version: 4, Mode: ntp.ModeBroadcast, Stratum: 2}.Marshal())
+	w.send(8*time.Second, c1, c2, 40000, 40001, []byte("not ntp"))
+	// Symmetric peers.
+	ta := ntp.TimeOf(t0.Add(10 * time.Second))
+	w.send(10*time.Second, b1, b2, ntp.Port, ntp.Port, ntp.Message{Version: 4, Mode: ntp.ModeSymActive, Stratum: 2, Xmit: ta}.Marshal())
+	tb := ntp.TimeOf(t0.Add(10*time.Second + 2*time.Millisecond))
+	w.send(10*time.Second+3*time.Millisecond, b2, b1, ntp.Port, ntp.Port, ntp.Message{Version: 4, Mode: ntp.ModeSymPassive, Stratum: 2, Orig: ta, Recv: tb, Xmit: tb}.Marshal())
+	// A capture that kept only the header of an NTS request.
+	nts := ntp.Message{Version: 4, Mode: ntp.ModeClient, Xmit: 5, Ext: []ntp.Extension{{Type: ntp.ExtUniqueID, Body: make([]byte, 32)}}}.Marshal()
+	p, _ := packet.Decode(pcap.LinkRaw, packet.IP(packet.Spec{Src: netip.AddrPortFrom(c3, 40000), Dst: netip.AddrPortFrom(s1, ntp.Port), Payload: nts})[:28+48])
+	w.a.Add(p, t0.Add(11*time.Second))
+	p, _ = packet.Decode(pcap.LinkRaw, packet.IP(packet.Spec{Src: netip.AddrPortFrom(c3, 40000), Dst: netip.AddrPortFrom(s1, ntp.Port), Payload: nts})[:28+20])
+	w.a.Add(p, t0.Add(12*time.Second))
+
+	fs := w.a.Findings()
+	if f := has(t, fs, "malformed", c1.String()); f.Count != 4 {
+		t.Fatalf("%+v", f)
+	}
+	if f := has(t, fs, "malformed", s2.String()); f.Kind != KindServer || f.Count != 2 {
+		t.Fatalf("%+v", f)
+	}
+	has(t, fs, "old-version", c3.String())
+	if f := has(t, fs, "broadcast", s3.String()); !strings.Contains(f.Detail, "without authentication") {
+		t.Fatal(f.Detail)
+	}
+	if f := has(t, fs, "symmetric", b1.String()); !strings.Contains(f.Detail, "peers with 192.0.2.51") {
+		t.Fatal(f.Detail)
+	}
+	s := w.a.Summary()
+	if s.Messages != 12 || s.Modes["broadcast"] != 1 || s.Modes["symmetric active"] != 1 || s.Cut != 1 {
+		t.Fatalf("%+v", s)
+	}
+	if c, _ := w.a.Client(c3); c.Requests != 2 || c.Version != 4 {
+		t.Fatalf("%+v", c)
+	}
+	if b, _ := w.a.Server(b2); !slices.Contains(b.Modes, "symmetric") {
+		t.Fatalf("%+v", b)
 	}
 }
 
