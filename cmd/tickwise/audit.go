@@ -112,6 +112,9 @@ func (cf captureFlags) open(args []string, stderr io.Writer) (*capture.Capture, 
 	if in.Error != "" {
 		fmt.Fprintf(stderr, "tickwise: stopped early: %s\n", in.Error)
 	}
+	if in.Frames > 0 && c.View().Summary.Messages == 0 {
+		fmt.Fprintln(stderr, "tickwise: no NTP in the capture: capture with a filter such as \"udp port 123\"")
+	}
 	return c, p, nil
 }
 
