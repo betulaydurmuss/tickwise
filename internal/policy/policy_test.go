@@ -93,3 +93,32 @@ func TestLoadErrors(t *testing.T) {
 type failReader struct{}
 
 func (failReader) Read([]byte) (int, error) { return 0, errors.New("broken") }
+
+func TestFormatRoundTrip(t *testing.T) {
+	p, err := Load(strings.NewReader(example), "site.policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := Format(&b, p, "Written back.\nTwo lines."); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(b.String(), "# Written back.\n# Two lines.\n\nserver 192.0.2.1 name ntp1 stratum 3\n") ||
+		!strings.Contains(b.String(), "control 192.0.2.0/28 198.51.100.7\n") || !strings.Contains(b.String(), "auth symmetric\n") {
+		t.Fatal(b.String())
+	}
+	q, err := Load(strings.NewReader(b.String()), "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c strings.Builder
+	_ = Format(&c, q, "Written back.\nTwo lines.")
+	if c.String() != b.String() {
+		t.Fatalf("not stable:\n%s\n---\n%s", b.String(), c.String())
+	}
+	var e strings.Builder
+	_ = Format(&e, &Policy{}, "")
+	if e.String() != "" {
+		t.Fatal(e.String())
+	}
+}

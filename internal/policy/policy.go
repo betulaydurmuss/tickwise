@@ -222,3 +222,53 @@ func (p *Policy) server(f []string, line int) error {
 	p.Servers = append(p.Servers, s)
 	return nil
 }
+
+// Format writes a policy in the form Load reads, with a comment on top.
+func Format(w io.Writer, p *Policy, comment string) error {
+	var b strings.Builder
+	for _, l := range strings.Split(strings.TrimSpace(comment), "\n") {
+		if l != "" {
+			fmt.Fprintf(&b, "# %s\n", l)
+		}
+	}
+	if len(p.Servers) > 0 {
+		b.WriteString("\n")
+	}
+	for _, s := range p.Servers {
+		fmt.Fprintf(&b, "server %s", s.Addr)
+		if s.Name != "" {
+			fmt.Fprintf(&b, " name %s", s.Name)
+		}
+		if s.MaxStratum > 0 {
+			fmt.Fprintf(&b, " stratum %d", s.MaxStratum)
+		}
+		b.WriteString("\n")
+	}
+	if len(p.Control) > 0 {
+		b.WriteString("\ncontrol")
+		for _, pr := range p.Control {
+			if pr.IsSingleIP() {
+				fmt.Fprintf(&b, " %s", pr.Addr())
+			} else {
+				fmt.Fprintf(&b, " %s", pr)
+			}
+		}
+		b.WriteString("\n")
+	}
+	limits := []struct {
+		name string
+		d    time.Duration
+	}{{"max-offset", p.MaxOffset}, {"max-jitter", p.MaxJitter}, {"max-delay", p.MaxDelay}, {"max-distance", p.MaxDistance}}
+	sep := "\n"
+	for _, l := range limits {
+		if l.d > 0 {
+			fmt.Fprintf(&b, "%s%s %s\n", sep, l.name, l.d)
+			sep = ""
+		}
+	}
+	if p.Auth != "" {
+		fmt.Fprintf(&b, "%sauth %s\n", sep, p.Auth)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
