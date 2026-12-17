@@ -485,6 +485,59 @@ func TestMessagesOfEveryKind(t *testing.T) {
 	}
 }
 
+func TestTreeAndLoop(t *testing.T) {
+	w := newWorld(t, nil)
+	loopA, loopB := addr("192.0.2.40"), addr("192.0.2.41")
+	v6, v6up, c6 := addr("2001:db8::123"), addr("2001:db8::1"), addr("2001:db8::10")
+	for i := range 3 {
+		at := time.Duration(i) * 64 * time.Second
+		w.exchange(at, s2, s1, 0, time.Millisecond, srv{stratum: 1, refid: gps()})
+		w.exchange(at, v6, v6up, 0, time.Millisecond, srv{stratum: 1, refid: [4]byte{'P', 'P', 'S', 0}})
+		w.exchange(at, c6, v6, 0, time.Millisecond, srv{refid: ntp.RefIDOf(v6up), stratum: 2})
+		w.exchange(at, c6, v6up, 0, time.Millisecond, srv{stratum: 1, refid: [4]byte{'P', 'P', 'S', 0}})
+		w.exchange(at, c1, s2, 0, time.Millisecond, srv{refid: ntp.RefIDOf(s1), stratum: 2})
+		w.exchange(at, c2, s3, 0, time.Millisecond, srv{refid: [4]byte{198, 51, 100, 7}, stratum: 2})
+		w.exchange(at, c3, loopA, 0, time.Millisecond, srv{refid: ntp.RefIDOf(loopB), stratum: 4})
+		w.exchange(at, c3, loopB, 0, time.Millisecond, srv{refid: ntp.RefIDOf(loopA), stratum: 5})
+	}
+	// c6 names v6 as its source in its own requests.
+	req := ntp.Message{Version: 4, Mode: ntp.ModeClient, Stratum: 3, RefID: ntp.RefIDOf(v6), Xmit: 77}
+	w.send(300*time.Second, c6, v6, 40000, ntp.Port, req.Marshal())
+
+	tr := w.a.Tree()
+	ids := map[string]Node{}
+	for _, n := range tr.Nodes {
+		ids[n.ID] = n
+	}
+	if ids["clock:192.0.2.1"].Label != "GPS" || ids["clock:192.0.2.1"].Kind != NodeRefclock || ids["ext:198.51.100.7"].Stratum != 1 || ids["192.0.2.10"].Stratum != 3 || ids["2001:db8::10"].Stratum != 3 {
+		t.Fatalf("%+v", tr.Nodes)
+	}
+	if ids["192.0.2.12"].Stratum != 5 || ids["2001:db8::123"].Kind != NodeServer {
+		t.Fatalf("%+v", tr.Nodes)
+	}
+	edges := map[string]string{}
+	for _, e := range tr.Edges {
+		edges[e.From+">"+e.To] = e.Kind
+	}
+	for k, want := range map[string]string{
+		"192.0.2.1>clock:192.0.2.1": "sync", "192.0.2.2>192.0.2.1": "sync", "2001:db8::123>2001:db8::1": "sync",
+		"2001:db8::10>2001:db8::123": "sync", "2001:db8::10>2001:db8::1": "poll", "192.0.2.10>192.0.2.2": "sync", "192.0.2.11>192.0.2.3": "sync",
+		"192.0.2.3>ext:198.51.100.7": "sync",
+	} {
+		if edges[k] != want {
+			t.Errorf("%s: %q, want %q in %v", k, edges[k], want, edges)
+		}
+	}
+	fs := w.a.Findings()
+	if f := has(t, fs, "stratum-loop", loopA.String()); f.Detail != "192.0.2.40 → 192.0.2.41 → 192.0.2.40" {
+		t.Fatal(f.Detail)
+	}
+	has(t, fs, "stratum-loop", loopB.String())
+	if s, _ := w.a.Server(v6); s.Upstream != "2001:db8::1" || s.Stratum != 2 {
+		t.Fatal(s.Upstream)
+	}
+}
+
 func TestFormatting(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		500 * time.Microsecond: "500µs", 2500 * time.Microsecond: "2.50ms", 250 * time.Millisecond: "250ms", 1500 * time.Millisecond: "1.50s",
