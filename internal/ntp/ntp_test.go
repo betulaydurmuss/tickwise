@@ -142,6 +142,10 @@ func TestKissAndRefIDs(t *testing.T) {
 	if gps.RefString() != "GPS" {
 		t.Fatal(gps.RefString())
 	}
+	unsync := Message{Mode: ModeServer, Stratum: 16, RefID: [4]byte{'I', 'N', 'I', 'T'}}
+	if unsync.RefString() != "INIT" {
+		t.Fatal(unsync.RefString())
+	}
 	odd := Message{Mode: ModeServer, Stratum: 1, RefID: [4]byte{1, 2, 3, 4}}
 	if odd.RefString() != "01020304" {
 		t.Fatal(odd.RefString())

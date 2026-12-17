@@ -288,7 +288,7 @@ func ascii(id [4]byte) string {
 // unsynchronised clock, an IPv4 address otherwise (for an IPv6 upstream
 // it is a hash, shown as an address all the same).
 func (m Message) RefString() string {
-	if m.Stratum <= 1 {
+	if m.Stratum <= 1 || m.Stratum >= StratumUnsync {
 		return ascii(m.RefID)
 	}
 	return netip.AddrFrom4(m.RefID).String()
