@@ -111,6 +111,25 @@ func TestAuthentication(t *testing.T) {
 	}
 }
 
+func TestParseErrors(t *testing.T) {
+	m := Message{Version: 4, Mode: ModeClient}.Marshal()
+	for _, c := range []struct {
+		b    []byte
+		want error
+	}{
+		{m[:47], ErrShort},
+		{append(append([]byte(nil), m...), 1, 2, 3), ErrExtension},
+		{append(append([]byte(nil), m...), make([]byte, 30)...), ErrExtension},
+		{append(append([]byte(nil), m...), 0, 1, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), ErrExtension},
+		{Control{Opcode: OpReadVar}.Marshal(), ErrShort},
+		{append(Control{Opcode: OpReadVar}.Marshal(), make([]byte, 40)...), ErrMode},
+	} {
+		if _, err := Parse(c.b); !errors.Is(err, c.want) {
+			t.Errorf("%x: %v, want %v", c.b, err, c.want)
+		}
+	}
+}
+
 func TestKissAndRefIDs(t *testing.T) {
 	kod := Message{Mode: ModeServer, Stratum: 0, RefID: [4]byte{'R', 'A', 'T', 'E'}}
 	if kod.Kiss() != "RATE" || kod.RefString() != "RATE" {
