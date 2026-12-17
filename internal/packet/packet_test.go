@@ -1,6 +1,8 @@
 package packet
 
 import (
+	"encoding/binary"
+	"errors"
 	"net/netip"
 	"testing"
 
@@ -48,6 +50,36 @@ func TestChecksums(t *testing.T) {
 	ip6 := IP(Spec{Src: v6a, Dst: v6b, Payload: []byte{1, 2, 3, 4}})
 	if checksum(pseudo(ip6[8:24], ip6[24:40], len(ip6)-40), ip6[40:]) != 0 {
 		t.Fatal("UDP over IPv6 checksum")
+	}
+}
+
+func TestOtherLinks(t *testing.T) {
+	ip := IP(Spec{Src: v4a, Dst: v4b, Payload: []byte{9}})
+	vlan := Ethernet(Spec{Src: v4a, Dst: v4b, Payload: []byte{9}})
+	vlan = append(vlan[:12:12], append([]byte{0x81, 0x00, 0x00, 0x07, 0x08, 0x00}, vlan[14:]...)...)
+	sll := append(make([]byte, 16), ip...)
+	binary.BigEndian.PutUint16(sll[14:16], 0x0800)
+	sll2 := append(make([]byte, 20), ip...)
+	binary.BigEndian.PutUint16(sll2[0:2], 0x0800)
+	for _, c := range []struct {
+		link pcap.LinkType
+		b    []byte
+	}{
+		{pcap.LinkEthernet, vlan},
+		{pcap.LinkRaw, ip},
+		{pcap.LinkIPv4, ip},
+		{pcap.LinkNull, append([]byte{2, 0, 0, 0}, ip...)},
+		{pcap.LinkLoop, append([]byte{0, 0, 0, 2}, ip...)},
+		{pcap.LinkLinuxSLL, sll},
+		{pcap.LinkSLL2, sll2},
+	} {
+		p, err := Decode(c.link, c.b)
+		if err != nil || p.Source() != v4a || len(p.Payload) != 1 {
+			t.Errorf("%s: %+v %v", c.link, p, err)
+		}
+	}
+	if _, err := Decode(pcap.LinkType(147), ip); !errors.Is(err, ErrLink) {
+		t.Fatal(err)
 	}
 }
 
