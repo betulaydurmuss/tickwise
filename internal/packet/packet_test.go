@@ -137,6 +137,51 @@ func TestCutAndZeroLength(t *testing.T) {
 	}
 }
 
+func TestFragments(t *testing.T) {
+	ip := IP(Spec{Src: v4a, Dst: v4b, Payload: make([]byte, 8)})
+	first := append([]byte(nil), ip...)
+	binary.BigEndian.PutUint16(first[6:8], 0x2000)
+	p, err := Decode(pcap.LinkRaw, first)
+	if err != nil || !p.Fragmented {
+		t.Fatalf("%+v %v", p, err)
+	}
+	later := append([]byte(nil), ip...)
+	binary.BigEndian.PutUint16(later[6:8], 0x0010)
+	if _, err := Decode(pcap.LinkRaw, later); !errors.Is(err, ErrFragment) {
+		t.Fatal(err)
+	}
+
+	// IPv6 with a hop-by-hop header, then a first and a later fragment.
+	ip6 := IP(Spec{Src: v6a, Dst: v6b, Payload: make([]byte, 8)})
+	withExt := func(ext []byte) []byte {
+		b := append([]byte(nil), ip6[:40]...)
+		b[6] = ext[len(ext)-1]
+		ext = ext[:len(ext)-1]
+		binary.BigEndian.PutUint16(b[4:6], uint16(len(ext)+len(ip6)-40)) //nolint:gosec // small
+		return append(append(b, ext...), ip6[40:]...)
+	}
+	hop := withExt([]byte{17, 0, 0, 0, 0, 0, 0, 0, 0})
+	if p, err := Decode(pcap.LinkRaw, hop); err != nil || p.Source() != v6a {
+		t.Fatalf("%+v %v", p, err)
+	}
+	frag1 := withExt([]byte{17, 0, 0x00, 0x01, 0, 0, 0, 1, 44})
+	if p, err := Decode(pcap.LinkRaw, frag1); err != nil || !p.Fragmented {
+		t.Fatalf("%+v %v", p, err)
+	}
+	frag2 := withExt([]byte{17, 0, 0x00, 0x10, 0, 0, 0, 1, 44})
+	if _, err := Decode(pcap.LinkRaw, frag2); !errors.Is(err, ErrFragment) {
+		t.Fatal(err)
+	}
+	other := withExt([]byte{6, 0, 0, 0, 0, 0, 0, 0, 60})
+	if _, err := Decode(pcap.LinkRaw, other); !errors.Is(err, ErrNotUDP) {
+		t.Fatal(err)
+	}
+	cut := withExt([]byte{17, 4, 0, 0, 0, 0, 0, 0, 0})
+	if _, err := Decode(pcap.LinkRaw, cut); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+}
+
 func TestMACOf(t *testing.T) {
 	if m := MACOf(netip.MustParseAddr("192.0.2.77")); m != [6]byte{0, 0, 0x5e, 0, 0x53, 77} {
 		t.Fatal(m)
