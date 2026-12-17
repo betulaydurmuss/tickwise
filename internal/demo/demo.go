@@ -339,10 +339,42 @@ func Frames() []Frame {
 		g.send(time.Duration(i)*64*time.Second+15*time.Second, netip.AddrPortFrom(router, ntp.Port), netip.AddrPortFrom(a("192.0.2.255"), ntp.Port), m.Marshal())
 	}
 
+	g.control()
 	g.noiseTraffic()
 
 	sort.SliceStable(g.frames, func(i, j int) bool { return g.frames[i].At < g.frames[j].At })
 	return g.frames
+}
+
+// control is the monitoring host reading server state, an outsider doing
+// the same, and monlist reflection off the legacy server.
+func (g *gen) control() {
+	ask := func(at time.Duration, from, to netip.Addr, op uint8, answer string) {
+		port := g.nextPort()
+		q := netip.AddrPortFrom(from, port)
+		s := netip.AddrPortFrom(to, ntp.Port)
+		g.send(at, q, s, ntp.Control{Version: 2, Opcode: op, Seq: port}.Marshal())
+		g.send(at+300*time.Microsecond, s, q, ntp.Control{Version: 2, Response: true, Opcode: op, Seq: port, Status: 0x0615, Data: []byte(answer)}.Marshal())
+	}
+	vars := `version="ntpd 4.2.8p15", processor="x86_64", system="Linux", leap=00, stratum=2, precision=-23, rootdelay=23.1, rootdisp=2.0, refid=198.51.100.10`
+	for i := range 5 {
+		at := time.Duration(i)*120*time.Second + 25*time.Second
+		ask(at, monitor, ntp1.addr, ntp.OpReadVar, vars)
+		ask(at+time.Second, monitor, ntp2.addr, ntp.OpReadVar, vars)
+	}
+	ask(150*time.Second, outside, legacy.addr, ntp.OpReadVar, vars)
+	ask(151*time.Second, outside, legacy.addr, ntp.OpReadStat, "")
+	// Monlist requests from the outsider with the victim's address as
+	// source; each comes back as six full packets.
+	for i := range 20 {
+		at := 300*time.Second + time.Duration(i)*3*time.Second
+		v, s := netip.AddrPortFrom(victim, 80), netip.AddrPortFrom(legacy.addr, ntp.Port)
+		g.send(at, v, s, ntp.Private{Version: 2, Impl: 3, Request: ntp.ReqMonGetList1, Data: make([]byte, 40)}.Marshal())
+		for j := range 6 {
+			g.send(at+time.Duration(j+1)*200*time.Microsecond, s, v, ntp.Private{Version: 2, Response: true, More: j < 5, Impl: 3, Request: ntp.ReqMonGetList1,
+				Items: 6, ItemSize: 72, Data: g.bytes(432)}.Marshal())
+		}
+	}
 }
 
 // noiseTraffic is other UDP on the same mirror port, which tickwise skips.
