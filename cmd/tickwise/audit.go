@@ -24,6 +24,7 @@ func init() {
 	register(command{"clients", "list the hosts that asked for time, by how wrong they are", clientsCmd})
 	register(command{"client", "show one client, its exchanges and findings", clientCmd})
 	register(command{"tree", "draw who takes time from whom, stratum by stratum", treeCmd})
+	register(command{"learn", "write a policy from a capture of a healthy network", learnCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -260,6 +261,46 @@ func treeCmd(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	return report.Tree(stdout, c.View().Tree, *format)
+}
+
+func learnCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("learn", stderr, "capture.pcap[ng]...")
+	out := fs.String("o", "", "write the policy to this file instead of standard output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := files(fs); err != nil {
+		return err
+	}
+	names, err := expand(fs.Args())
+	if err != nil {
+		return err
+	}
+	c, err := load(context.Background(), names, clock.DefaultOptions(), os.Stdin)
+	if err != nil {
+		return err
+	}
+	d := c.Learn()
+	for _, s := range d.Skipped {
+		fmt.Fprintf(stderr, "tickwise: left out %s: %s\n", s.Addr, s.Reason)
+	}
+	p := d.Policy
+	if len(p.Servers) == 0 {
+		return errors.New("no server to trust in this capture: nothing to learn")
+	}
+	comment := "Learned by tickwise from " + c.Info().Name + ".\nIt lists every server that answered: check each one before you trust it."
+	if *out == "" {
+		return policy.Format(stdout, p, comment)
+	}
+	var b strings.Builder
+	if err := policy.Format(&b, p, comment); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "wrote a policy with %s to %s\n", count(len(p.Servers), "server"), *out)
+	return err
 }
 
 // count writes n with its noun, plural when n is not one.
