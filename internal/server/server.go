@@ -78,6 +78,7 @@ func New(opt Options) *Server {
 	s.mux.Handle("GET /api/captures/{id}", s.guard(s.view))
 	s.mux.Handle("GET /api/captures/{id}/servers/{addr}", s.guard(s.server))
 	s.mux.Handle("GET /api/captures/{id}/clients/{addr}", s.guard(s.client))
+	s.mux.Handle("GET /api/captures/{id}/learn", s.guard(s.learn))
 	s.mux.Handle("GET /api/captures/{id}/report", s.guard(s.report))
 	s.mux.Handle("GET /api/policy", s.guard(s.policy))
 	s.mux.Handle("POST /api/policy/check", s.guard(s.checkPolicy))
@@ -208,6 +209,23 @@ func (s *Server) client(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ClientDetail{Client: cl, PairList: orEmpty(pairs), FindingList: findingsAbout(c, cl.Addr.String())})
+}
+
+// Draft is a policy learned from a capture.
+type Draft struct {
+	Text    string       `json:"text"`
+	Skipped []clock.Skip `json:"skipped"`
+}
+
+func (s *Server) learn(w http.ResponseWriter, r *http.Request) {
+	c := s.capture(w, r)
+	if c == nil {
+		return
+	}
+	d := c.Learn()
+	var b strings.Builder
+	_ = policy.Format(&b, d.Policy, "Learned by tickwise from "+c.Info().Name+".\nIt lists every server that answered: check each one before you trust it.")
+	writeJSON(w, http.StatusOK, Draft{Text: b.String(), Skipped: d.Skipped})
 }
 
 // PolicyView is the policy in force, structured and as text.
