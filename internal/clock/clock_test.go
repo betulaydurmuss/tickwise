@@ -538,6 +538,43 @@ func TestTreeAndLoop(t *testing.T) {
 	}
 }
 
+func TestLimits(t *testing.T) {
+	w := newWorld(t, func(o *Options) {
+		o.MaxClients, o.MaxServers, o.MaxFindings, o.MaxPending, o.MaxSamples = 2, 1, 1, 1, 8
+	})
+	for i := range 12 {
+		at := time.Duration(i) * 64 * time.Second
+		w.exchange(at, c1, s1, 0, time.Millisecond, srv{kiss: "RATE"})
+		w.exchange(at, c2, s1, 0, time.Millisecond, srv{})
+		w.exchange(at, c2, s2, 0, time.Millisecond, srv{})
+		w.exchange(at, c3, s1, 0, time.Millisecond, srv{})
+	}
+	s := w.a.Summary()
+	if s.Clients != 2 || s.Servers != 1 || s.DroppedClients == 0 || s.DroppedServers == 0 {
+		t.Fatalf("%+v", s)
+	}
+	if ps := w.a.Pairs(c2); len(ps) != 2 || ps[0].Samples > 8 {
+		t.Fatalf("%+v", ps)
+	}
+	before := s.DroppedFindings
+	w.send(time.Hour, c1, s1, 40000, ntp.Port, nil)
+	if w.a.Summary().DroppedFindings != before+1 {
+		t.Fatal("findings bound")
+	}
+	// Requests beyond the pending bound are counted.
+	w2 := newWorld(t, func(o *Options) { o.MaxPending = 1 })
+	for i := range 3 {
+		w2.send(time.Duration(i)*time.Millisecond, c1, s1, 40000, ntp.Port, ntp.Message{Version: 4, Mode: ntp.ModeClient, Xmit: ntp.Time(i + 1)}.Marshal())
+	}
+	if w2.a.Summary().DroppedPending != 2 {
+		t.Fatal(w2.a.Summary().DroppedPending)
+	}
+	w2.send(time.Minute, c1, s1, 40000, ntp.Port, ntp.Message{Version: 4, Mode: ntp.ModeClient, Xmit: 9}.Marshal())
+	if w2.a.Summary().DroppedPending != 2 {
+		t.Fatal("expired requests make room")
+	}
+}
+
 func TestFormatting(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		500 * time.Microsecond: "500µs", 2500 * time.Microsecond: "2.50ms", 250 * time.Millisecond: "250ms", 1500 * time.Millisecond: "1.50s",
