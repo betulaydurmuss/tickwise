@@ -2,6 +2,7 @@ package ntp
 
 import (
 	"bytes"
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -141,5 +142,46 @@ func TestKissAndRefIDs(t *testing.T) {
 func TestPoll(t *testing.T) {
 	if PollInterval(6) != 64*time.Second || PollInterval(-1) != 0 || PollInterval(18) != 0 {
 		t.Fatal("poll")
+	}
+}
+
+func TestControl(t *testing.T) {
+	c := Control{Version: 2, Response: true, More: true, Error: true, Opcode: OpReadVar, Seq: 9, Status: 0x0615, Assoc: 3, Offset: 0, Data: []byte("version=\"ntpd\"")}
+	b := c.Marshal()
+	if len(b)%4 != 0 {
+		t.Fatal(len(b))
+	}
+	got, err := ParseControl(b)
+	if err != nil || !got.Response || !got.More || !got.Error || got.Opcode != OpReadVar || got.Seq != 9 || got.Assoc != 3 || got.Status != 0x0615 || string(got.Data) != string(c.Data) || got.Version != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if OpName(OpReadVar) != "readvar" || OpName(29) != "opcode 29" {
+		t.Fatal(OpName(29))
+	}
+	if _, err := ParseControl(b[:8]); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	if _, err := ParseControl(Message{Mode: ModeClient}.Marshal()); !errors.Is(err, ErrMode) {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivate(t *testing.T) {
+	p := Private{Version: 2, Response: true, More: true, Auth: true, Seq: 5, Impl: 3, Request: ReqMonGetList1, Err: 0, Items: 6, ItemSize: 72, Data: make([]byte, 432)}
+	got, err := ParsePrivate(p.Marshal())
+	if err != nil || !got.Response || !got.More || !got.Auth || got.Seq != 5 || got.Impl != 3 || !got.Monlist() || got.Items != 6 || got.ItemSize != 72 || len(got.Data) != 432 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if RequestName(ReqMonGetList1) != "mon_getlist_1" || RequestName(99) != "request 99" {
+		t.Fatal(RequestName(99))
+	}
+	if (Private{Request: ReqSysInfo}).Monlist() {
+		t.Fatal("sys_info is no monlist")
+	}
+	if _, err := ParsePrivate(make([]byte, 4)); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	if _, err := ParsePrivate(Control{}.Marshal()); !errors.Is(err, ErrMode) {
+		t.Fatal(err)
 	}
 }
