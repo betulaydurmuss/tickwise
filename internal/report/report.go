@@ -566,6 +566,29 @@ func nodeLine(n clock.Node, polls []string, nodes map[string]clock.Node) string 
 	return strings.Join(parts, "  ")
 }
 
+// Checks writes the catalog of findings.
+func Checks(w io.Writer, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	switch format {
+	case JSON:
+		return writeJSON(w, clock.Checks)
+	case Markdown:
+		var b strings.Builder
+		for _, c := range clock.Checks {
+			fmt.Fprintf(&b, "## %s (%s)\n\n**%s.** %s\n\n*What to do:* %s\n\n", c.Code, c.Level, mdEscape(c.Title), mdEscape(c.Why), mdEscape(c.Fix))
+		}
+		return flush(w, &b, nil)
+	}
+	rows := make([][]string, 0, len(clock.Checks))
+	for _, c := range clock.Checks {
+		rows = append(rows, []string{c.Level, c.Code, c.Title})
+	}
+	var b strings.Builder
+	return flush(w, &b, table(&b, false, []string{"level", "code", "title"}, rows))
+}
+
 func orDash(s string) string {
 	if s == "" {
 		return "-"
