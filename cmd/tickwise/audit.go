@@ -93,9 +93,13 @@ func (cf captureFlags) open(args []string, stderr io.Writer) (*capture.Capture, 
 	if err != nil {
 		return nil, nil, err
 	}
+	names, err := expand(args)
+	if err != nil {
+		return nil, nil, err
+	}
 	opt := clock.DefaultOptions()
 	opt.Policy = p
-	c, err := load(context.Background(), args, opt, os.Stdin)
+	c, err := load(context.Background(), names, opt, os.Stdin)
 	if err != nil {
 		return nil, nil, err
 	}
