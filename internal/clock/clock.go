@@ -451,6 +451,10 @@ func (a *Auditor) expire(ts time.Time) {
 
 func (a *Auditor) reply(p packet.Packet, m ntp.Message, ts time.Time) {
 	window := a.opts.MatchWindow
+	if m.Mode != ntp.ModeServer {
+		// Symmetric peers answer at their own poll interval.
+		window = max(window, 2*ntp.PollInterval(m.Poll))
+	}
 	key := pendKey{p.Dst, p.Src, m.Orig}
 	at, ok := a.pending[key]
 	if !ok || ts.Sub(at) > window || ts.Before(at) {
