@@ -20,6 +20,7 @@ import (
 
 	"github.com/betulaydurmuss/tickwise/internal/capture"
 	"github.com/betulaydurmuss/tickwise/internal/clock"
+	"github.com/betulaydurmuss/tickwise/internal/policy"
 	"github.com/betulaydurmuss/tickwise/internal/report"
 )
 
@@ -78,6 +79,11 @@ func New(opt Options) *Server {
 	s.mux.Handle("GET /api/captures/{id}/servers/{addr}", s.guard(s.server))
 	s.mux.Handle("GET /api/captures/{id}/clients/{addr}", s.guard(s.client))
 	s.mux.Handle("GET /api/captures/{id}/report", s.guard(s.report))
+	s.mux.Handle("GET /api/policy", s.guard(s.policy))
+	s.mux.Handle("POST /api/policy/check", s.guard(s.checkPolicy))
+	s.mux.Handle("GET /api/checks", s.guard(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, clock.Checks)
+	}))
 	s.mux.Handle("GET /api/stream", s.guard(s.stream))
 	s.mux.Handle("GET /", uiHandler())
 	return s
@@ -202,6 +208,44 @@ func (s *Server) client(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ClientDetail{Client: cl, PairList: orEmpty(pairs), FindingList: findingsAbout(c, cl.Addr.String())})
+}
+
+// PolicyView is the policy in force, structured and as text.
+type PolicyView struct {
+	Policy *policy.Policy `json:"policy"`
+	Text   string         `json:"text"`
+}
+
+func (s *Server) policy(w http.ResponseWriter, _ *http.Request) {
+	p := s.opt.Set.Policy()
+	v := PolicyView{Policy: p}
+	if p != nil {
+		var b strings.Builder
+		_ = policy.Format(&b, p, "")
+		v.Text = b.String()
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// PolicyCheck is the result of reading a policy text.
+type PolicyCheck struct {
+	OK     bool           `json:"ok"`
+	Error  string         `json:"error,omitempty"`
+	Policy *policy.Policy `json:"policy,omitempty"`
+}
+
+func (s *Server) checkPolicy(w http.ResponseWriter, r *http.Request) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "a policy is at most 64 KiB")
+		return
+	}
+	p, err := policy.Load(bytes.NewReader(b), "policy")
+	if err != nil {
+		writeJSON(w, http.StatusOK, PolicyCheck{Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, PolicyCheck{OK: true, Policy: p})
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request) {
