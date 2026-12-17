@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="470" height="96" viewBox="0 0 470 96">
+  <circle cx="44" cy="48" r="28" fill="none" stroke="#6ee79a" stroke-width="6"/>
+  <path d="M44 30 V48 L56 56" fill="none" stroke="#e4e6e9" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8 48 H14 M74 48 H80" stroke="#6ee79a" stroke-width="4" stroke-linecap="round"/>
+  <text x="96" y="60" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="44" font-weight="600" letter-spacing="-0.5" fill="#f4f5f6">tickwise</text>
+  <text x="98" y="84" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14" letter-spacing="0.3" fill="#8d939c">which clocks agree, which lie, and who told them</text>
+</svg>
