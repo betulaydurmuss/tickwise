@@ -1,0 +1,114 @@
+package ntp
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 11, 10, 9, 0, 0, 250_000_000, time.UTC)
+
+func TestTimeRoundTrip(t *testing.T) {
+	for _, tm := range []time.Time{t0, time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2040, 5, 1, 12, 0, 0, 500_000_000, time.UTC)} {
+		got := TimeOf(tm).Time(tm)
+		if d := got.Sub(tm); d < -time.Microsecond || d > time.Microsecond {
+			t.Errorf("%s came back as %s", tm, got)
+		}
+	}
+	// A stamp of 2040 has wrapped; the pivot picks the right era.
+	late := time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+	if TimeOf(late)>>32 > TimeOf(t0)>>32 {
+		t.Fatal("2040 should have wrapped")
+	}
+	if !Time(0).Time(t0).IsZero() || !Time(0).IsZero() {
+		t.Fatal("zero")
+	}
+}
+
+func TestSubAndAdd(t *testing.T) {
+	a := TimeOf(t0)
+	b := a.Add(1500 * time.Millisecond)
+	if d := b.Sub(a); d < 1499*time.Millisecond || d > 1501*time.Millisecond {
+		t.Fatal(d)
+	}
+	if d := a.Sub(b); d > -1499*time.Millisecond || d < -1501*time.Millisecond {
+		t.Fatal(d)
+	}
+	if d := a.Add(-3 * time.Hour).Sub(a); d < -3*time.Hour-time.Millisecond || d > -3*time.Hour+time.Millisecond {
+		t.Fatal(d)
+	}
+}
+
+func TestShort(t *testing.T) {
+	s := ShortOf(250 * time.Millisecond)
+	if s != 0x4000 || s.Duration() != 250*time.Millisecond {
+		t.Fatal(s, s.Duration())
+	}
+	if ShortOf(-time.Second) != 0 || ShortOf(100000*time.Hour) != 0xffffffff {
+		t.Fatal("saturation")
+	}
+}
+
+func TestMessageRoundTrip(t *testing.T) {
+	m := Message{
+		Leap: LeapAdd, Version: 4, Mode: ModeServer, Stratum: 2, Poll: 6, Precision: -23,
+		RootDelay: ShortOf(20 * time.Millisecond), RootDisp: ShortOf(5 * time.Millisecond),
+		RefID: [4]byte{198, 51, 100, 10}, Ref: TimeOf(t0.Add(-time.Minute)), Orig: TimeOf(t0),
+		Recv: TimeOf(t0.Add(time.Millisecond)), Xmit: TimeOf(t0.Add(2 * time.Millisecond)),
+	}
+	b := m.Marshal()
+	if len(b) != 48 {
+		t.Fatal(len(b))
+	}
+	got, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Leap != LeapAdd || got.Version != 4 || got.Mode != ModeServer || got.Stratum != 2 || got.Poll != 6 || got.Precision != -23 ||
+		got.RefID != m.RefID || got.Xmit != m.Xmit || got.Orig != m.Orig || got.Recv != m.Recv || got.Ref != m.Ref || got.Auth() != "none" {
+		t.Fatalf("%+v", got)
+	}
+	if rd := got.RootDistance(); got.RefString() != "198.51.100.10" || got.Kiss() != "" || rd < 14900*time.Microsecond || rd > 15100*time.Microsecond {
+		t.Fatal(got.RefString(), got.RootDistance())
+	}
+	if v, mode, ok := ModeOf(b); !ok || v != 4 || mode != ModeServer || ModeName(mode) != "server" {
+		t.Fatal(v, mode)
+	}
+	if _, _, ok := ModeOf(nil); ok {
+		t.Fatal("empty")
+	}
+}
+
+func TestKissAndRefIDs(t *testing.T) {
+	kod := Message{Mode: ModeServer, Stratum: 0, RefID: [4]byte{'R', 'A', 'T', 'E'}}
+	if kod.Kiss() != "RATE" || kod.RefString() != "RATE" {
+		t.Fatal(kod.Kiss())
+	}
+	if (Message{Mode: ModeClient, RefID: [4]byte{'R', 'A', 'T', 'E'}}).Kiss() != "" {
+		t.Fatal("a client sends no kiss")
+	}
+	gps := Message{Mode: ModeServer, Stratum: 1, RefID: [4]byte{'G', 'P', 'S', 0}}
+	if gps.RefString() != "GPS" {
+		t.Fatal(gps.RefString())
+	}
+	odd := Message{Mode: ModeServer, Stratum: 1, RefID: [4]byte{1, 2, 3, 4}}
+	if odd.RefString() != "01020304" {
+		t.Fatal(odd.RefString())
+	}
+	if RefIDOf(netip.MustParseAddr("192.0.2.1")) != [4]byte{192, 0, 2, 1} {
+		t.Fatal("v4")
+	}
+	if RefIDOf(netip.MustParseAddr("::ffff:192.0.2.1")) != [4]byte{192, 0, 2, 1} {
+		t.Fatal("mapped")
+	}
+	a, b := RefIDOf(netip.MustParseAddr("2001:db8::1")), RefIDOf(netip.MustParseAddr("2001:db8::2"))
+	if a == b || a == [4]byte{} {
+		t.Fatal("v6 hash", a, b)
+	}
+}
+
+func TestPoll(t *testing.T) {
+	if PollInterval(6) != 64*time.Second || PollInterval(-1) != 0 || PollInterval(18) != 0 {
+		t.Fatal("poll")
+	}
+}
