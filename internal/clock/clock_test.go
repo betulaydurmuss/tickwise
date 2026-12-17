@@ -575,6 +575,32 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+func TestLearn(t *testing.T) {
+	w := newWorld(t, nil)
+	errs := map[netip.Addr]time.Duration{s1: 0, s2: time.Millisecond, s3: 900 * time.Millisecond}
+	for i := range 4 {
+		at := time.Duration(i) * 64 * time.Second
+		for s, e := range errs {
+			w.exchange(at, c1, s, 0, time.Millisecond, srv{err: e, auth: true, stratum: 2})
+		}
+		w.exchange(at, c2, addr("192.0.2.4"), 0, time.Millisecond, srv{stratum: 16, leap: ntp.LeapUnsync, auth: true})
+	}
+	w.send(time.Hour, addr("192.0.2.5"), addr("192.0.2.6"), 1, ntp.Port, ntp.Control{Version: 2, Opcode: 2}.Marshal())
+	w.send(time.Hour, addr("192.0.2.6"), addr("192.0.2.5"), ntp.Port, 1, ntp.Control{Version: 2, Response: true, Opcode: 2}.Marshal())
+	d := w.a.Learn()
+	if len(d.Policy.Servers) != 2 || d.Policy.Servers[0].Addr != s1 || d.Policy.Servers[1].MaxStratum != 2 || d.Policy.Auth != "symmetric" {
+		t.Fatalf("%+v", d.Policy)
+	}
+	want := []Skip{{"192.0.2.3", "falseticker finding"}, {"192.0.2.4", "unsynced-server finding"}, {"192.0.2.6", "served no client in client mode"}}
+	if !slices.Equal(d.Skipped, want) {
+		t.Fatalf("%+v", d.Skipped)
+	}
+	var b strings.Builder
+	if err := policy.Format(&b, d.Policy, "learned"); err != nil || !strings.Contains(b.String(), "server 192.0.2.1 stratum 2\n") {
+		t.Fatal(b.String(), err)
+	}
+}
+
 func TestFormatting(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		500 * time.Microsecond: "500µs", 2500 * time.Microsecond: "2.50ms", 250 * time.Millisecond: "250ms", 1500 * time.Millisecond: "1.50s",
