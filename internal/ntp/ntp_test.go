@@ -1,6 +1,7 @@
 package ntp
 
 import (
+	"bytes"
 	"net/netip"
 	"testing"
 	"time"
@@ -76,6 +77,36 @@ func TestMessageRoundTrip(t *testing.T) {
 	}
 	if _, _, ok := ModeOf(nil); ok {
 		t.Fatal("empty")
+	}
+}
+
+func TestAuthentication(t *testing.T) {
+	sym := Message{Version: 4, Mode: ModeClient, HasMAC: true, KeyID: 7, Digest: bytes.Repeat([]byte{0xaa}, 20)}
+	got, err := Parse(sym.Marshal())
+	if err != nil || got.Auth() != "symmetric" || got.KeyID != 7 || len(got.Digest) != 20 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	md5mac := Message{Version: 3, Mode: ModeClient, HasMAC: true, KeyID: 1, Digest: make([]byte, 16)}
+	if got, err := Parse(md5mac.Marshal()); err != nil || got.Auth() != "symmetric" {
+		t.Fatal(err)
+	}
+	nak := Message{Version: 4, Mode: ModeServer, HasMAC: true}
+	if got, err := Parse(nak.Marshal()); err != nil || got.Auth() != "crypto-nak" {
+		t.Fatal(err, got.Auth())
+	}
+	nts := Message{Version: 4, Mode: ModeClient, Ext: []Extension{
+		{Type: ExtUniqueID, Body: make([]byte, 32)},
+		{Type: ExtCookie, Body: make([]byte, 100)},
+		{Type: ExtAuthenticator, Body: make([]byte, 40)},
+	}}
+	got, err = Parse(nts.Marshal())
+	if err != nil || got.Auth() != "nts" || len(got.Ext) != 3 || got.Ext[1].Type != ExtCookie || len(got.Ext[1].Body) != 100 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// A short extension is padded to the 16-byte minimum.
+	small := Message{Version: 4, Mode: ModeClient, Ext: []Extension{{Type: 0x0999, Body: []byte{1}}}}
+	if b := small.Marshal(); len(b) != 48+16 {
+		t.Fatal(len(b))
 	}
 }
 
