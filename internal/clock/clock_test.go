@@ -9,6 +9,7 @@ import (
 	"github.com/betulaydurmuss/tickwise/internal/ntp"
 	"github.com/betulaydurmuss/tickwise/internal/packet"
 	"github.com/betulaydurmuss/tickwise/internal/pcap"
+	"github.com/betulaydurmuss/tickwise/internal/policy"
 )
 
 var t0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -303,6 +304,47 @@ func TestSpoofedReplies(t *testing.T) {
 	if s := w.a.Summary(); s.Matched != 1 {
 		t.Fatal(s.Matched)
 	}
+}
+
+func TestControlMonlistAndAmplification(t *testing.T) {
+	pol, err := policy.Load(strings.NewReader("control 192.0.2.0/28\n"), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld(t, func(o *Options) { o.Policy = pol })
+	victim, mgmt := addr("198.51.100.200"), addr("192.0.2.5")
+	ask := func(at time.Duration, from netip.Addr, op uint8) {
+		w.send(at, from, s1, 50000, ntp.Port, ntp.Control{Version: 2, Opcode: op}.Marshal())
+		w.send(at+time.Millisecond, s1, from, ntp.Port, 50000, ntp.Control{Version: 2, Response: true, Opcode: op, Data: []byte("version=\"ntpd 4.2.8\"")}.Marshal())
+	}
+	ask(0, mgmt, ntp.OpReadVar)
+	ask(time.Second, addr("203.0.113.9"), ntp.OpReadVar)
+	ask(2*time.Second, addr("203.0.113.9"), ntp.OpReadStat)
+	for i := range 10 {
+		at := time.Duration(10+i) * time.Second
+		w.send(at, victim, s2, 50001, ntp.Port, ntp.Private{Version: 2, Impl: 3, Request: ntp.ReqMonGetList1, Data: make([]byte, 40)}.Marshal())
+		for j := range 6 {
+			w.send(at+time.Duration(j)*time.Millisecond, s2, victim, ntp.Port, 50001, ntp.Private{Version: 2, Response: true, More: j < 5, Impl: 3, Request: ntp.ReqMonGetList1, Items: 6, ItemSize: 72, Data: make([]byte, 432)}.Marshal())
+		}
+	}
+	fs := w.a.Findings()
+	if f := has(t, fs, "control-query", s1.String()); f.Count != 2 || !strings.Contains(f.Detail, "readstat from 203.0.113.9") {
+		t.Fatalf("%+v", f)
+	}
+	if f := has(t, fs, "monlist", s2.String()); f.Count != 60 {
+		t.Fatal(f.Count)
+	}
+	if f := has(t, fs, "amplification", s2.String()); !strings.Contains(f.Detail, "to 198.51.100.200") {
+		t.Fatal(f.Detail)
+	}
+	if s, _ := w.a.Server(s2); s.Control != 60 || s.Replies != 0 {
+		t.Fatalf("%+v", s)
+	}
+	// Without a policy every answered control query counts.
+	w2 := newWorld(t, nil)
+	w2.send(0, mgmt, s1, 50000, ntp.Port, ntp.Control{Version: 2, Opcode: ntp.OpReadVar}.Marshal())
+	w2.send(time.Millisecond, s1, mgmt, ntp.Port, 50000, ntp.Control{Version: 2, Response: true, Opcode: ntp.OpReadVar}.Marshal())
+	has(t, w2.a.Findings(), "control-query", s1.String())
 }
 
 const sitePolicy = `server 192.0.2.1 name ntp1 stratum 2
