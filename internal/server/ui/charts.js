@@ -63,7 +63,7 @@ export function ruler(items, opts) {
   const cMarks = stack(clients, 13);
   const rows = (ms) => Math.max(1, ...ms.map((m) => m.row + 1));
   const axisY = 34 + rows(sMarks) * 13;
-  const H = axisY + 30 + rows(cMarks) * 13 + 12;
+  const H = axisY + 40 + rows(cMarks) * 13 + 12;
   const ticks = [];
   for (const t of [1e6, 1e7, 1e8, 1e9, 1e10, 1e11]) if (t < reach) ticks.push(t, -t);
   const g = s('svg', { class: 'chart ruler', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Offset of every clock from the consensus' });
@@ -84,7 +84,7 @@ export function ruler(items, opts) {
   }
   g.append(s('text', { x: x(0), y: axisY + 17, 'text-anchor': 'middle' }, '0'));
   const draw = (m, kind) => {
-    const y = axisY + (kind === 'server' ? -12 : 12) + m.row * m.step;
+    const y = axisY + (kind === 'server' ? -12 : 34) + m.row * m.step;
     const c = cls(m.it.worst);
     const attrs = {
       class: `mark ${c}`,
