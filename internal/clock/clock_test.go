@@ -272,6 +272,39 @@ func TestKissAndUnsynced(t *testing.T) {
 	}
 }
 
+func TestSpoofedReplies(t *testing.T) {
+	w := newWorld(t, nil)
+	w.exchange(0, c1, s1, 0, time.Millisecond, srv{})
+	forged := func(at time.Duration, from, to netip.Addr) {
+		m := ntp.Message{Version: 4, Mode: ntp.ModeServer, Stratum: 1, RefID: gps(), Orig: ntp.TimeOf(t0.Add(-time.Hour)), Recv: ntp.TimeOf(t0.Add(at)), Xmit: ntp.TimeOf(t0.Add(at + 3*time.Hour))}
+		w.send(at, from, to, ntp.Port, 40999, m.Marshal())
+	}
+	// Before the match window ends, a reply may answer a request sent
+	// before the capture began.
+	forged(time.Second, s2, c2)
+	for i := range 4 {
+		forged(time.Duration(20+i)*time.Second, s1, c1)
+	}
+	for i := range 3 {
+		forged(time.Duration(30+i)*time.Second, addr("203.0.113.66"), c2)
+	}
+	fs := w.a.Findings()
+	if f := has(t, fs, "spoofed-reply", c1.String()); f.Count != 4 || !strings.Contains(f.Detail, "matches no request") {
+		t.Fatalf("%+v", f)
+	}
+	if f := has(t, fs, "spoofed-reply", c2.String()); f.Count != 3 || !strings.Contains(f.Detail, "never asked 203.0.113.66") {
+		t.Fatalf("%+v", f)
+	}
+	if s := w.a.Summary(); s.Bogus != 7 || s.Matched != 1 {
+		t.Fatalf("%+v", s)
+	}
+	// A late reply, after the match window, does not match either.
+	w.exchange(100*time.Second, c3, s1, 0, 6*time.Second, srv{})
+	if s := w.a.Summary(); s.Matched != 1 {
+		t.Fatal(s.Matched)
+	}
+}
+
 const sitePolicy = `server 192.0.2.1 name ntp1 stratum 2
 server 192.0.2.2 name ntp2 stratum 2
 max-offset 10ms
