@@ -23,6 +23,7 @@ func init() {
 	register(command{"server", "show one server, its exchanges and findings", serverCmd})
 	register(command{"clients", "list the hosts that asked for time, by how wrong they are", clientsCmd})
 	register(command{"client", "show one client, its exchanges and findings", clientCmd})
+	register(command{"tree", "draw who takes time from whom, stratum by stratum", treeCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -242,6 +243,23 @@ func clientCmd(args []string, stdout, stderr io.Writer) error {
 		return errors.New("no host asked for time from that address; run clients to list them")
 	}
 	return report.Client(stdout, cl, pairs, c.View().Findings, format)
+}
+
+func treeCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("tree", stderr, "capture.pcap[ng]...")
+	cf := addCaptureFlags(fs)
+	format := fs.String("format", "table", "output: table (a drawing), json or markdown")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := files(fs); err != nil {
+		return err
+	}
+	c, _, err := cf.open(fs.Args(), stderr)
+	if err != nil {
+		return err
+	}
+	return report.Tree(stdout, c.View().Tree, *format)
 }
 
 // count writes n with its noun, plural when n is not one.
