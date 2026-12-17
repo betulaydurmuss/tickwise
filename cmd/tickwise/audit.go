@@ -13,6 +13,7 @@ import (
 
 	"github.com/betulaydurmuss/tickwise/internal/capture"
 	"github.com/betulaydurmuss/tickwise/internal/clock"
+	"github.com/betulaydurmuss/tickwise/internal/demo"
 	"github.com/betulaydurmuss/tickwise/internal/policy"
 	"github.com/betulaydurmuss/tickwise/internal/report"
 )
@@ -25,6 +26,7 @@ func init() {
 	register(command{"client", "show one client, its exchanges and findings", clientCmd})
 	register(command{"tree", "draw who takes time from whom, stratum by stratum", treeCmd})
 	register(command{"learn", "write a policy from a capture of a healthy network", learnCmd})
+	register(command{"policy", "check a policy file or print an example", policyCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -301,6 +303,28 @@ func learnCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "wrote a policy with %s to %s\n", count(len(p.Servers), "server"), *out)
 	return err
+}
+
+func policyCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("policy", stderr, "")
+	check := fs.String("check", "", "check a policy file and print it as tickwise reads it")
+	example := fs.Bool("example", false, "print the policy of the demo capture as an example")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	switch {
+	case *check != "":
+		p, err := loadPolicy(*check)
+		if err != nil {
+			return err
+		}
+		return policy.Format(stdout, p, fmt.Sprintf("%s: %s, %s allowed to query.", p.Source, count(len(p.Servers), "server"), count(len(p.Control), "control prefix")))
+	case *example:
+		_, err := io.WriteString(stdout, demo.Policy)
+		return err
+	}
+	fs.Usage()
+	return errUsage
 }
 
 // count writes n with its noun, plural when n is not one.
