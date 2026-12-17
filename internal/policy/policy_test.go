@@ -55,6 +55,41 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadErrors(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{"server", "needs an address"},
+		{"server ntp.example", "not an IP address"},
+		{"server fe80::1%eth0", "not an IP address"},
+		{"server 224.0.1.1", "not a unicast address"},
+		{"server 192.0.2.1\nserver 192.0.2.1", ":2: server 192.0.2.1 is listed twice"},
+		{"server 192.0.2.1 name", "name needs a value"},
+		{"server 192.0.2.1 stratum 16", "not between 1 and 15"},
+		{"server 192.0.2.1 pref high", "unknown server option"},
+		{"control", "at least one"},
+		{"control 192.0.2.1/24", "host bits set; did you mean 192.0.2.0/24"},
+		{"control 192.0.2.0/40", "not a prefix"},
+		{"control somewhere", "not an address or prefix"},
+		{"max-offset", "needs one duration"},
+		{"max-offset fast", "not a duration"},
+		{"max-jitter -1s", "not a duration"},
+		{"max-delay 2h", "not a duration"},
+		{"auth md5", "none, symmetric or nts"},
+		{"restrict default", "unknown statement"},
+	} {
+		_, err := Load(strings.NewReader(c.text), "p")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v, want %q", c.text, err, c.want)
+		}
+	}
+	long := "server 192.0.2.1 name " + strings.Repeat("x", maxLine)
+	if _, err := Load(strings.NewReader(long), "p"); err == nil || !strings.Contains(err.Error(), "longer than") {
+		t.Fatal(err)
+	}
+	if _, err := Load(failReader{}, "p"); err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatal(err)
+	}
+}
+
 type failReader struct{}
 
 func (failReader) Read([]byte) (int, error) { return 0, errors.New("broken") }
