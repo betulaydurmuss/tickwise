@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -292,9 +293,166 @@ func Clients(w io.Writer, cs []clock.Client, format string) error {
 	return flush(w, &b, table(&b, format == Markdown, clientHead, clientRows(cs)))
 }
 
+var pairHead = []string{"Client", "Server", "Requests", "Replies", "Offset", "Jitter", "Delay", "Poll", "Auth"}
+
+func pairRows(ps []clock.Pair) [][]string {
+	rows := make([][]string, 0, len(ps))
+	for _, p := range ps {
+		auth := orDash(p.Auth)
+		if p.Symmetric {
+			auth += ", symmetric mode"
+		}
+		rows = append(rows, []string{
+			p.Client, p.Server, fmt.Sprint(p.Requests), fmt.Sprint(p.Replies), offset(p.HasOffset, p.Offset),
+			short(p.Jitter), short(p.Delay), short(p.Poll), auth,
+		})
+	}
+	return rows
+}
+
+// about keeps the findings about one address.
+func about(fs []clock.Finding, subject string) []clock.Finding {
+	out := []clock.Finding{}
+	for _, f := range fs {
+		if f.Subject == subject {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// detail writes the parts every host page has: settings, pairs, findings.
+func detail(w io.Writer, title, lead string, rows [][]string, pairs []clock.Pair, mine []clock.Finding, format string) error {
+	md := format == Markdown
+	var b strings.Builder
+	head := func(s string) {
+		if md {
+			fmt.Fprintf(&b, "\n## %s\n\n", s)
+		} else {
+			fmt.Fprintf(&b, "\n%s\n", strings.ToUpper(s))
+		}
+	}
+	if md {
+		fmt.Fprintf(&b, "# %s\n\n", mdEscape(title))
+	} else {
+		fmt.Fprintf(&b, "%s\n", title)
+	}
+	b.WriteString(lead + "\n")
+	head("Settings")
+	if err := table(&b, md, []string{"Field", "Value"}, rows); err != nil {
+		return err
+	}
+	head("Exchanges")
+	if len(pairs) == 0 {
+		b.WriteString("None.\n")
+	} else if err := table(&b, md, pairHead, pairRows(pairs)); err != nil {
+		return err
+	}
+	head("Findings")
+	if len(mine) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, f := range mine {
+		fmt.Fprintf(&b, "- %s %s (%dx, last %s): %s\n", f.Level, f.Code, f.Count, clockTime(f.Last), mdOr(md, f.Detail))
+	}
+	return flush(w, &b, nil)
+}
+
+// Server writes one server in full, with its exchanges and findings.
+func Server(w io.Writer, s clock.Server, pairs []clock.Pair, fs []clock.Finding, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	mine := about(fs, s.Addr.String())
+	if pairs == nil {
+		pairs = []clock.Pair{}
+	}
+	if format == JSON {
+		return writeJSON(w, struct {
+			clock.Server
+			PairList    []clock.Pair    `json:"pairList"`
+			FindingList []clock.Finding `json:"findingList"`
+		}{s, pairs, mine})
+	}
+	kisses := make([]string, 0, len(s.Kisses))
+	for k, n := range s.Kisses {
+		kisses = append(kisses, fmt.Sprintf("%s %d", k, n))
+	}
+	slices.Sort(kisses)
+	rows := [][]string{
+		{"stratum", stratum(s.Stratum)},
+		{"reference", orDash(s.RefID)},
+		{"upstream", orDash(s.Upstream)},
+		{"leap indicator", leap(s.Leap)},
+		{"version", fmt.Sprint(s.Version)},
+		{"modes", orDash(strings.Join(s.Modes, ", "))},
+		{"offset from consensus", offset(s.HasOffset, s.Offset)},
+		{"jitter", short(s.Jitter)},
+		{"root delay", short(s.RootDelay)},
+		{"root dispersion", short(s.RootDisp)},
+		{"root distance", short(s.RootDistance)},
+		{"reference age", short(s.RefAge)},
+		{"authentication", orDash(s.Auth)},
+		{"kiss codes", orDash(strings.Join(kisses, ", "))},
+		{"control answers", fmt.Sprint(s.Control)},
+		{"policy", orDash(s.Policy)},
+	}
+	lead := fmt.Sprintf("%s to %s, first %s, last %s", plural(s.Replies, "reply"), plural(s.Clients, "client"), clockTime(s.First), clockTime(s.Last))
+	return detail(w, s.Label()+" "+s.Addr.String(), lead, rows, pairs, mine, format)
+}
+
+// Client writes one client in full, with its exchanges and findings.
+func Client(w io.Writer, c clock.Client, pairs []clock.Pair, fs []clock.Finding, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	mine := about(fs, c.Addr.String())
+	if pairs == nil {
+		pairs = []clock.Pair{}
+	}
+	if format == JSON {
+		return writeJSON(w, struct {
+			clock.Client
+			PairList    []clock.Pair    `json:"pairList"`
+			FindingList []clock.Finding `json:"findingList"`
+		}{c, pairs, mine})
+	}
+	rows := [][]string{
+		{"version", fmt.Sprint(c.Version)},
+		{"mode", orDash(c.Mode)},
+		{"stratum", stratum(c.Stratum)},
+		{"reference", orDash(c.RefID)},
+		{"offset from consensus", offset(c.HasOffset, c.Offset)},
+		{"jitter", short(c.Jitter)},
+		{"delay", short(c.Delay)},
+		{"authentication", orDash(c.Auth)},
+	}
+	lead := fmt.Sprintf("%s, %s, first %s, last %s", plural(c.Requests, "request"), plural(c.Replies, "reply"), clockTime(c.First), clockTime(c.Last))
+	return detail(w, c.Addr.String(), lead, rows, pairs, mine, format)
+}
+
+func leap(l uint8) string {
+	switch l {
+	case 1:
+		return "second to add"
+	case 2:
+		return "second to delete"
+	case 3:
+		return "alarm (unsynchronised)"
+	}
+	return "none"
+}
+
 func orDash(s string) string {
 	if s == "" {
 		return "-"
+	}
+	return s
+}
+
+func mdOr(md bool, s string) string {
+	if md {
+		return mdEscape(s)
 	}
 	return s
 }
