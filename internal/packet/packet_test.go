@@ -83,6 +83,60 @@ func TestOtherLinks(t *testing.T) {
 	}
 }
 
+func TestNotUDPAndShort(t *testing.T) {
+	ip := IP(Spec{Src: v4a, Dst: v4b, Payload: []byte{1, 2, 3, 4}})
+	tcp := append([]byte(nil), ip...)
+	tcp[9] = 6
+	arp := Ethernet(Spec{Src: v4a, Dst: v4b})
+	binary.BigEndian.PutUint16(arp[12:14], 0x0806)
+	for _, c := range []struct {
+		link pcap.LinkType
+		b    []byte
+		want error
+	}{
+		{pcap.LinkRaw, tcp, ErrNotUDP},
+		{pcap.LinkEthernet, arp, ErrNotUDP},
+		{pcap.LinkRaw, []byte{0x10}, ErrNotUDP},
+		{pcap.LinkRaw, nil, ErrShort},
+		{pcap.LinkRaw, ip[:24], ErrShort},
+		{pcap.LinkRaw, ip[:10], ErrShort},
+		{pcap.LinkEthernet, []byte{1, 2}, ErrShort},
+		{pcap.LinkEthernet, append(make([]byte, 12), 0x81, 0x00, 1), ErrShort},
+		{pcap.LinkNull, []byte{2}, ErrShort},
+		{pcap.LinkLinuxSLL, make([]byte, 10), ErrShort},
+		{pcap.LinkSLL2, make([]byte, 10), ErrShort},
+		{pcap.LinkLinuxSLL, make([]byte, 30), ErrNotUDP},
+		{pcap.LinkSLL2, make([]byte, 30), ErrNotUDP},
+		{pcap.LinkRaw, IP(Spec{Src: v6a, Dst: v6b})[:30], ErrShort},
+	} {
+		if _, err := Decode(c.link, c.b); !errors.Is(err, c.want) {
+			t.Errorf("%s %x: %v, want %v", c.link, c.b, err, c.want)
+		}
+	}
+	bad := append([]byte(nil), ip...)
+	bad[0] = 0x44 // header length 16
+	if _, err := Decode(pcap.LinkRaw, bad); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	small := append([]byte(nil), ip...)
+	binary.BigEndian.PutUint16(small[24:26], 4)
+	if _, err := Decode(pcap.LinkRaw, small); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+}
+
+func TestCutAndZeroLength(t *testing.T) {
+	ip := IP(Spec{Src: v4a, Dst: v4b, Payload: make([]byte, 48)})
+	p, err := Decode(pcap.LinkRaw, ip[:40])
+	if err != nil || !p.Cut() || p.Len != 48 || len(p.Payload) != 12 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	binary.BigEndian.PutUint16(ip[24:26], 0)
+	if p, err = Decode(pcap.LinkRaw, ip); err != nil || p.Len != 48 {
+		t.Fatalf("%+v %v", p, err)
+	}
+}
+
 func TestMACOf(t *testing.T) {
 	if m := MACOf(netip.MustParseAddr("192.0.2.77")); m != [6]byte{0, 0, 0x5e, 0, 0x53, 77} {
 		t.Fatal(m)
