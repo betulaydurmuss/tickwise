@@ -3,6 +3,7 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -441,6 +442,128 @@ func leap(l uint8) string {
 		return "alarm (unsynchronised)"
 	}
 	return "none"
+}
+
+// Tree writes the stratum tree, each clock under the one it takes time
+// from.
+func Tree(w io.Writer, t clock.Tree, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	if format == JSON {
+		return writeJSON(w, t)
+	}
+	nodes := map[string]clock.Node{}
+	for _, n := range t.Nodes {
+		nodes[n.ID] = n
+	}
+	children := map[string][]string{}
+	hasParent := map[string]bool{}
+	polls := map[string][]string{}
+	for _, e := range t.Edges {
+		if e.Kind == "sync" {
+			children[e.To] = append(children[e.To], e.From)
+			hasParent[e.From] = true
+		} else {
+			polls[e.From] = append(polls[e.From], e.To)
+		}
+	}
+	order := func(ids []string) {
+		slices.SortFunc(ids, func(x, y string) int {
+			return cmp.Or(cmp.Compare(nodes[x].Stratum, nodes[y].Stratum), cmp.Compare(x, y))
+		})
+	}
+	md := format == Markdown
+	var b strings.Builder
+	if md {
+		b.WriteString("```\n")
+	}
+	seen := map[string]bool{}
+	var walk func(id, prefix string, lastChild, top bool)
+	walk = func(id, prefix string, lastChild, top bool) {
+		n := nodes[id]
+		branch, next := "├─ ", prefix+"│  "
+		if lastChild {
+			branch, next = "└─ ", prefix+"   "
+		}
+		if top {
+			branch, next = "", ""
+		}
+		fmt.Fprintf(&b, "%s%s%s\n", prefix, branch, nodeLine(n, polls[id], nodes))
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		kids := children[id]
+		order(kids)
+		for i, k := range kids {
+			if seen[k] {
+				fmt.Fprintf(&b, "%s%s%s (loop)\n", next, "└─ ", nodes[k].Label)
+				continue
+			}
+			walk(k, next, i == len(kids)-1, false)
+		}
+	}
+	var roots []string
+	for _, n := range t.Nodes {
+		if !hasParent[n.ID] {
+			roots = append(roots, n.ID)
+		}
+	}
+	order(roots)
+	for _, r := range roots {
+		walk(r, "", true, true)
+	}
+	// What is left hangs on a loop.
+	var rest []string
+	for _, n := range t.Nodes {
+		if !seen[n.ID] {
+			rest = append(rest, n.ID)
+		}
+	}
+	order(rest)
+	for _, r := range rest {
+		if !seen[r] {
+			walk(r, "", true, true)
+		}
+	}
+	if md {
+		b.WriteString("```\n")
+	}
+	return flush(w, &b, nil)
+}
+
+func nodeLine(n clock.Node, polls []string, nodes map[string]clock.Node) string {
+	var parts []string
+	label := n.Label
+	switch n.Kind {
+	case clock.NodeRefclock:
+		label += " (reference clock)"
+	case clock.NodeExternal:
+		label += " (not in the capture)"
+	}
+	parts = append(parts, label)
+	if n.Label != n.ID && n.Kind != clock.NodeRefclock && n.Kind != clock.NodeExternal {
+		parts = append(parts, n.ID)
+	}
+	if n.Kind == clock.NodeServer || n.Kind == clock.NodeClient {
+		parts = append(parts, "stratum "+stratum(n.Stratum))
+	}
+	if n.HasOffset {
+		parts = append(parts, clock.Signed(time.Duration(n.Offset)))
+	}
+	if n.Worst != "" {
+		parts = append(parts, "["+n.Worst+"]")
+	}
+	if len(polls) > 0 {
+		names := make([]string, 0, len(polls))
+		for _, p := range polls {
+			names = append(names, nodes[p].Label)
+		}
+		slices.Sort(names)
+		parts = append(parts, "also asks "+strings.Join(names, ", "))
+	}
+	return strings.Join(parts, "  ")
 }
 
 func orDash(s string) string {
