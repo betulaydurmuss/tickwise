@@ -1,0 +1,334 @@
+// Package report writes what the auditor found as a table for the
+// terminal, as JSON, or as Markdown for a ticket.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/betulaydurmuss/tickwise/internal/capture"
+	"github.com/betulaydurmuss/tickwise/internal/clock"
+)
+
+// Formats.
+const (
+	Table    = "table"
+	JSON     = "json"
+	Markdown = "markdown"
+)
+
+func checkFormat(f string) error {
+	switch f {
+	case Table, JSON, Markdown:
+		return nil
+	}
+	return fmt.Errorf("format %q is not table, json or markdown", f)
+}
+
+// Options filter the findings of an audit.
+type Options struct {
+	Format string
+	// Level keeps findings at this level or worse.
+	Level string
+	// Code keeps one kind of finding.
+	Code  string
+	Limit int
+}
+
+// Check reports options that make no sense.
+func (o Options) Check() error {
+	if err := checkFormat(o.Format); err != nil {
+		return err
+	}
+	switch o.Level {
+	case "", clock.Info, clock.Warn, clock.Bad:
+	default:
+		return fmt.Errorf("level %q is not info, warn or bad", o.Level)
+	}
+	if o.Code != "" && clock.CheckFor(o.Code).Why == "" {
+		return fmt.Errorf("no finding is called %q; see tickwise checks", o.Code)
+	}
+	if o.Limit < 0 {
+		return fmt.Errorf("limit %d is negative", o.Limit)
+	}
+	return nil
+}
+
+// Pick returns the findings the options keep.
+func Pick(fs []clock.Finding, o Options) []clock.Finding {
+	out := []clock.Finding{}
+	for _, f := range fs {
+		if o.Level != "" && clock.Rank(f.Level) < clock.Rank(o.Level) {
+			continue
+		}
+		if o.Code != "" && f.Code != o.Code {
+			continue
+		}
+		out = append(out, f)
+		if o.Limit > 0 && len(out) == o.Limit {
+			break
+		}
+	}
+	return out
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// table writes rows under a header, aligned for the terminal or as a
+// Markdown table. Markdown cells are escaped.
+func table(b *strings.Builder, md bool, head []string, rows [][]string) error {
+	if md {
+		b.WriteString("| " + strings.Join(head, " | ") + " |\n|")
+		b.WriteString(strings.Repeat("---|", len(head)) + "\n")
+		for _, r := range rows {
+			cells := make([]string, len(r))
+			for i, c := range r {
+				cells[i] = mdEscape(c)
+			}
+			b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
+		}
+		return nil
+	}
+	tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, strings.ToUpper(strings.Join(head, "\t")))
+	for _, r := range rows {
+		fmt.Fprintln(tw, strings.Join(r, "\t"))
+	}
+	return tw.Flush()
+}
+
+func flush(w io.Writer, b *strings.Builder, err error) error {
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, b.String())
+	return err
+}
+
+// Audit writes the summary and the findings of a capture.
+func Audit(w io.Writer, v capture.View, policyName string, o Options) error {
+	if err := o.Check(); err != nil {
+		return err
+	}
+	fs := Pick(v.Findings, o)
+	switch o.Format {
+	case JSON:
+		return writeJSON(w, struct {
+			Info     capture.Info    `json:"info"`
+			Summary  clock.Summary   `json:"summary"`
+			Findings []clock.Finding `json:"findings"`
+		}{v.Info, v.Summary, fs})
+	case Markdown:
+		return auditMarkdown(w, v, policyName, fs)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n%s\n\n", headline(v, policyName), counts(v))
+	if len(fs) == 0 {
+		b.WriteString("No findings.\n")
+		return flush(w, &b, nil)
+	}
+	rows := make([][]string, 0, len(fs))
+	for _, f := range fs {
+		rows = append(rows, []string{f.Level, f.Code, subject(f), fmt.Sprint(f.Count), clockTime(f.Last), f.Detail})
+	}
+	return flush(w, &b, table(&b, false, []string{"level", "finding", "subject", "seen", "last", "detail"}, rows))
+}
+
+// subject names what a finding is about: its label and, when they differ,
+// its address.
+func subject(f clock.Finding) string {
+	if f.Label == "" || f.Label == f.Subject {
+		return f.Subject
+	}
+	return f.Label + " " + f.Subject
+}
+
+// Worst is the worst level among a summary's findings, or "".
+func Worst(s clock.Summary) string {
+	for _, l := range []string{clock.Bad, clock.Warn, clock.Info} {
+		if s.Findings[l] > 0 {
+			return l
+		}
+	}
+	return ""
+}
+
+// Verdict sums up a summary in a few words.
+func Verdict(s clock.Summary) string {
+	switch Worst(s) {
+	case clock.Bad:
+		return "time is wrong or under attack"
+	case clock.Warn:
+		return "needs attention"
+	}
+	return "clean"
+}
+
+func headline(v capture.View, policyName string) string {
+	pol := "no policy"
+	if policyName != "" {
+		pol = "policy " + policyName
+	}
+	return fmt.Sprintf("%s  %s  %s over %s, %s: %s", v.Info.Name, v.Info.Link, plural(v.Info.Frames, "frame"), Dur(time.Duration(v.Summary.Seconds*float64(time.Second))), pol, Verdict(v.Summary))
+}
+
+func counts(v capture.View) string {
+	s := v.Summary
+	line := fmt.Sprintf("%s, %s; %s, %s matched",
+		plural(s.Servers, "server"), plural(s.Clients, "client"), plural(s.Messages, "NTP message"), plural(s.Matched, "exchange"))
+	if s.Bogus > 0 {
+		line += fmt.Sprintf(", %s answering nothing", plural(s.Bogus, "reply"))
+	}
+	if n := s.DroppedServers + s.DroppedClients + s.DroppedFindings + s.DroppedPending; n > 0 {
+		line += fmt.Sprintf("; %d over the limits", n)
+	}
+	if s.HasConsensus {
+		line += fmt.Sprintf("\nthe servers agree on a time %s from the capture's clock", clock.Signed(s.Consensus))
+	}
+	return line + fmt.Sprintf("\nfindings: %d bad, %d warn, %d info", s.Findings[clock.Bad], s.Findings[clock.Warn], s.Findings[clock.Info])
+}
+
+func auditMarkdown(w io.Writer, v capture.View, policyName string, fs []clock.Finding) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Time audit: %s\n\n", mdEscape(v.Info.Name))
+	fmt.Fprintf(&b, "%s\n\n%s\n", mdEscape(headline(v, policyName)), mdEscape(strings.ReplaceAll(counts(v), "\n", "\n\n")))
+	if len(v.Servers) > 0 {
+		b.WriteString("\n## Servers\n\n")
+		if err := table(&b, true, serverHead, serverRows(v.Servers)); err != nil {
+			return err
+		}
+	}
+	b.WriteString("\n## Findings\n\n")
+	if len(fs) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, f := range fs {
+		c := clock.CheckFor(f.Code)
+		fmt.Fprintf(&b, "### %s: %s\n\n**%s** %s, seen %d times, last at %s.\n\n%s\n\n%s\n\n*What to do:* %s\n\n",
+			f.Level, mdEscape(f.Title), f.Code, mdEscape(subject(f)), f.Count, clockTime(f.Last), mdEscape(f.Detail), mdEscape(c.Why), mdEscape(c.Fix))
+	}
+	return flush(w, &b, nil)
+}
+
+var serverHead = []string{"Server", "Name", "Stratum", "Refid", "Upstream", "Offset", "Jitter", "Delay", "Root dist", "Clients", "Replies", "Auth", "Policy", "Worst"}
+
+func offset(has bool, d time.Duration) string {
+	if !has {
+		return "-"
+	}
+	return clock.Signed(d)
+}
+
+func stratum(s int) string {
+	switch {
+	case s == 0:
+		return "-"
+	case s >= 16:
+		return "16 (unsynced)"
+	}
+	return fmt.Sprint(s)
+}
+
+func short(d time.Duration) string {
+	if d == 0 {
+		return "-"
+	}
+	return clock.Short(d)
+}
+
+func serverRows(ss []clock.Server) [][]string {
+	rows := make([][]string, 0, len(ss))
+	for _, s := range ss {
+		rows = append(rows, []string{
+			s.Addr.String(), orDash(s.Name), stratum(s.Stratum), orDash(s.RefID), orDash(s.Upstream), offset(s.HasOffset, s.Offset),
+			short(s.Jitter), short(s.Delay), short(s.RootDistance), fmt.Sprint(s.Clients), fmt.Sprint(s.Replies), orDash(s.Auth), orDash(s.Policy), orDash(s.Worst),
+		})
+	}
+	return rows
+}
+
+// Servers writes one line per server.
+func Servers(w io.Writer, ss []clock.Server, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	if format == JSON {
+		return writeJSON(w, ss)
+	}
+	var b strings.Builder
+	return flush(w, &b, table(&b, format == Markdown, serverHead, serverRows(ss)))
+}
+
+var clientHead = []string{"Client", "Version", "Mode", "Servers", "Offset", "Jitter", "Delay", "Requests", "Replies", "Auth", "Worst"}
+
+func clientRows(cs []clock.Client) [][]string {
+	rows := make([][]string, 0, len(cs))
+	for _, c := range cs {
+		rows = append(rows, []string{
+			c.Addr.String(), fmt.Sprint(c.Version), orDash(c.Mode), orDash(strings.Join(c.Servers, ", ")), offset(c.HasOffset, c.Offset),
+			short(c.Jitter), short(c.Delay), fmt.Sprint(c.Requests), fmt.Sprint(c.Replies), orDash(c.Auth), orDash(c.Worst),
+		})
+	}
+	return rows
+}
+
+// Clients writes one line per client.
+func Clients(w io.Writer, cs []clock.Client, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	if format == JSON {
+		return writeJSON(w, cs)
+	}
+	var b strings.Builder
+	return flush(w, &b, table(&b, format == Markdown, clientHead, clientRows(cs)))
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// mdEscape keeps text from being read as Markdown or breaking a table.
+func mdEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "|", `\|`, "*", `\*`, "_", `\_`, "`", "\\`", "<", "&lt;", "\n", " ").Replace(s)
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	if strings.HasSuffix(noun, "y") {
+		return fmt.Sprintf("%d %sies", n, strings.TrimSuffix(noun, "y"))
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// clockTime writes a time of day, or a dash for none.
+func clockTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("15:04:05")
+}
+
+// Dur writes a duration rounded for reading.
+func Dur(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return d.Round(time.Millisecond).String()
+	case d < time.Minute:
+		return d.Round(100 * time.Millisecond).String()
+	}
+	return d.Round(time.Second).String()
+}
