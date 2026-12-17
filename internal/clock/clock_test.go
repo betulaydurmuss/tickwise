@@ -389,6 +389,50 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
+func TestPollJitterAndDelay(t *testing.T) {
+	w := newWorld(t, nil)
+	for i := range 20 {
+		at := time.Duration(i) * 2 * time.Second
+		w.exchange(at, c1, s1, 0, time.Millisecond, srv{})
+	}
+	for i := range 10 {
+		at := time.Duration(i) * 64 * time.Second
+		swing := 40 * time.Millisecond
+		if i%2 == 0 {
+			swing = -swing
+		}
+		w.exchange(at, c2, s1, swing, 200*time.Millisecond, srv{})
+	}
+	fs := w.a.Findings()
+	if f := has(t, fs, "fast-poll", c1.String()); !strings.Contains(f.Detail, "every 2.00s") && !strings.Contains(f.Detail, "every 2s") {
+		t.Fatal(f.Detail)
+	}
+	has(t, fs, "jitter", c2.String())
+	if f := has(t, fs, "delay", c2.String()); !strings.Contains(f.Detail, "400ms") {
+		t.Fatal(f.Detail)
+	}
+}
+
+func TestServerState(t *testing.T) {
+	w := newWorld(t, nil)
+	w.exchange(0, c1, s1, 0, time.Millisecond, srv{leap: ntp.LeapAdd, refid: gps(), stratum: 1})
+	w.exchange(time.Second, c1, s2, 0, time.Millisecond, srv{rootDis: 2 * time.Second})
+	w.exchange(2*time.Second, c1, s3, 0, time.Millisecond, srv{refAge: 3 * time.Hour})
+	fs := w.a.Findings()
+	has(t, fs, "leap-pending", s1.String())
+	has(t, fs, "root-distance", s2.String())
+	if f := has(t, fs, "stale-reference", s3.String()); !strings.Contains(f.Detail, "3 hours") {
+		t.Fatal(f.Detail)
+	}
+	s, _ := w.a.Server(s1)
+	if s.RefID != "GPS" || s.Leap != ntp.LeapAdd || s.Stratum != 1 {
+		t.Fatalf("%+v", s)
+	}
+	if ss := w.a.Servers(); ss[0].Addr != s1 {
+		t.Fatal("stratum 1 first")
+	}
+}
+
 func TestFormatting(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		500 * time.Microsecond: "500µs", 2500 * time.Microsecond: "2.50ms", 250 * time.Millisecond: "250ms", 1500 * time.Millisecond: "1.50s",
