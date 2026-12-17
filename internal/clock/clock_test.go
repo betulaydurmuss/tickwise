@@ -1,0 +1,280 @@
+package clock
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/betulaydurmuss/tickwise/internal/ntp"
+	"github.com/betulaydurmuss/tickwise/internal/packet"
+	"github.com/betulaydurmuss/tickwise/internal/pcap"
+)
+
+var t0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+func addr(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+// world sends NTP traffic through an auditor. Every host has a clock
+// error; the capture sits beside the clients.
+type world struct {
+	t   *testing.T
+	a   *Auditor
+	seq uint16
+}
+
+func newWorld(t *testing.T, mod func(*Options)) *world {
+	t.Helper()
+	o := DefaultOptions()
+	if mod != nil {
+		mod(&o)
+	}
+	if err := o.Check(); err != nil {
+		t.Fatal(err)
+	}
+	return &world{t: t, a: New(o)}
+}
+
+func (w *world) send(at time.Duration, src, dst netip.Addr, sport, dport uint16, payload []byte) {
+	w.t.Helper()
+	b := packet.IP(packet.Spec{Src: netip.AddrPortFrom(src, sport), Dst: netip.AddrPortFrom(dst, dport), Payload: payload})
+	p, err := packet.Decode(pcap.LinkRaw, b)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.a.Add(p, t0.Add(at))
+}
+
+// srv is how a server answers.
+type srv struct {
+	err     time.Duration
+	stratum uint8
+	leap    uint8
+	refid   [4]byte
+	kiss    string
+	rootDel time.Duration
+	rootDis time.Duration
+	refAge  time.Duration
+	auth    bool
+}
+
+func gps() [4]byte { return [4]byte{'G', 'P', 'S', 0} }
+
+// exchange has a client with clock error cerr ask a server; owd is the
+// one-way delay.
+func (w *world) exchange(at time.Duration, client, server netip.Addr, cerr, owd time.Duration, s srv) {
+	w.t.Helper()
+	w.seq++
+	now := t0.Add(at)
+	req := ntp.Message{Version: 4, Mode: ntp.ModeClient, Poll: 6, Xmit: ntp.TimeOf(now.Add(cerr))}
+	if s.auth {
+		req.HasMAC, req.KeyID, req.Digest = true, 1, make([]byte, 20)
+	}
+	w.send(at, client, server, 40000+w.seq%1000, ntp.Port, req.Marshal())
+	recv := now.Add(owd + s.err)
+	stratum := s.stratum
+	if stratum == 0 && s.kiss == "" {
+		stratum = 2
+	}
+	rep := ntp.Message{
+		Leap: s.leap, Version: 4, Mode: ntp.ModeServer, Stratum: stratum, Poll: 6, Precision: -20,
+		RootDelay: ntp.ShortOf(s.rootDel), RootDisp: ntp.ShortOf(s.rootDis), RefID: s.refid,
+		Ref: ntp.TimeOf(recv.Add(-s.refAge - time.Second)), Orig: req.Xmit, Recv: ntp.TimeOf(recv), Xmit: ntp.TimeOf(recv.Add(time.Millisecond)),
+	}
+	if s.kiss != "" {
+		copy(rep.RefID[:], s.kiss)
+	}
+	if s.auth {
+		rep.HasMAC, rep.KeyID, rep.Digest = true, 1, make([]byte, 20)
+	}
+	w.send(at+2*owd+time.Millisecond, server, client, ntp.Port, 40000+w.seq%1000, rep.Marshal())
+}
+
+func codes(fs []Finding) []string {
+	var out []string
+	for _, f := range fs {
+		out = append(out, f.Code+"@"+f.Subject)
+	}
+	return out
+}
+
+func has(t *testing.T, fs []Finding, code, subject string) Finding {
+	t.Helper()
+	for _, f := range fs {
+		if f.Code == code && f.Subject == subject {
+			return f
+		}
+	}
+	t.Fatalf("no %s on %s in %v", code, subject, codes(fs))
+	return Finding{}
+}
+
+func hasNot(t *testing.T, fs []Finding, code string) {
+	t.Helper()
+	for _, f := range fs {
+		if f.Code == code {
+			t.Fatalf("unexpected %s: %+v", code, f)
+		}
+	}
+}
+
+func near(d, want, tol time.Duration) bool { return d >= want-tol && d <= want+tol }
+
+var (
+	s1, s2, s3 = addr("192.0.2.1"), addr("192.0.2.2"), addr("192.0.2.3")
+	c1, c2, c3 = addr("192.0.2.10"), addr("192.0.2.11"), addr("192.0.2.12")
+)
+
+func TestOptionsCheck(t *testing.T) {
+	if err := DefaultOptions().Check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mod := range []func(*Options){
+		func(o *Options) { o.OffsetBad = o.OffsetWarn },
+		func(o *Options) { o.JitterWarn = 0 },
+		func(o *Options) { o.FastPoll = 0 },
+		func(o *Options) { o.AmplifyFactor = 1 },
+		func(o *Options) { o.MaxSamples = 4 },
+	} {
+		o := DefaultOptions()
+		mod(&o)
+		if o.Check() == nil {
+			t.Error("bad options accepted")
+		}
+	}
+}
+
+func TestOffsetsAgainstConsensus(t *testing.T) {
+	w := newWorld(t, nil)
+	errs := map[netip.Addr]time.Duration{s1: 0, s2: 2 * time.Millisecond, s3: -time.Millisecond}
+	for i := range 10 {
+		at := time.Duration(i) * 64 * time.Second
+		for s, e := range errs {
+			w.exchange(at, c1, s, 50*time.Millisecond, 5*time.Millisecond, srv{err: e, refid: [4]byte{198, 51, 100, 1}})
+			w.exchange(at+time.Second, c2, s, -3*time.Millisecond, 20*time.Millisecond, srv{err: e, refid: [4]byte{198, 51, 100, 1}})
+		}
+	}
+	sum := w.a.Summary()
+	if !sum.HasConsensus || !near(sum.Consensus, 0, 100*time.Microsecond) || sum.Matched != 60 || sum.Bogus != 0 || sum.Servers != 3 || sum.Clients != 2 {
+		t.Fatalf("%+v", sum)
+	}
+	c, ok := w.a.Client(c1)
+	if !ok || !c.HasOffset || !near(c.Offset, 50*time.Millisecond, 200*time.Microsecond) || !near(c.Delay, 10*time.Millisecond, 100*time.Microsecond) || len(c.Points) != 30 {
+		t.Fatalf("%+v", c)
+	}
+	s, ok := w.a.Server(s2)
+	if !ok || !s.HasOffset || !near(s.Offset, 2*time.Millisecond, 100*time.Microsecond) || s.Clients != 2 || s.Samples != 20 || s.RefID != "198.51.100.1" || s.Stratum != 2 {
+		t.Fatalf("%+v", s)
+	}
+	if s.Jitter > 100*time.Microsecond || len(s.Points) != 20 {
+		t.Fatal(s.Jitter, len(s.Points))
+	}
+	cs := w.a.Clients()
+	if len(cs) != 2 || cs[0].Addr != c1 || len(cs[0].Points) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+	if ps := w.a.Pairs(c1); len(ps) != 3 || ps[0].Requests != 10 || ps[0].Replies != 10 || ps[0].Poll != 64*time.Second || ps[0].Auth != "none" {
+		t.Fatalf("%+v", ps)
+	}
+	if ps := w.a.Pairs(s1); len(ps) != 2 || ps[0].Client != c1.String() {
+		t.Fatalf("%+v", ps)
+	}
+	if len(w.a.Traces()) != 2 {
+		t.Fatal("traces")
+	}
+	if _, ok := w.a.Client(addr("192.0.2.99")); ok {
+		t.Fatal("unknown client")
+	}
+	if _, ok := w.a.Server(addr("192.0.2.99")); ok {
+		t.Fatal("unknown server")
+	}
+	if fs := w.a.Findings(); len(fs) != 0 {
+		t.Fatal(codes(fs))
+	}
+}
+
+func TestCaptureClockDropsOut(t *testing.T) {
+	// Every host is 3 s ahead of the capture; nothing is wrong.
+	w := newWorld(t, nil)
+	for i := range 5 {
+		for _, s := range []netip.Addr{s1, s2, s3} {
+			w.exchange(time.Duration(i)*64*time.Second, c1, s, 3*time.Second, 2*time.Millisecond, srv{err: 3 * time.Second})
+		}
+	}
+	sum := w.a.Summary()
+	if !near(sum.Consensus, 3*time.Second, time.Millisecond) {
+		t.Fatal(sum.Consensus)
+	}
+	hasNot(t, w.a.Findings(), "clock-error")
+	hasNot(t, w.a.Findings(), "falseticker")
+}
+
+func TestFalsetickerAndClockError(t *testing.T) {
+	w := newWorld(t, nil)
+	errs := map[netip.Addr]time.Duration{s1: 0, s2: time.Millisecond, s3: 900 * time.Millisecond}
+	for i := range 6 {
+		at := time.Duration(i) * 64 * time.Second
+		for s, e := range errs {
+			w.exchange(at, c1, s, 2*time.Second, 3*time.Millisecond, srv{err: e})
+			w.exchange(at+time.Second, c2, s, 200*time.Millisecond, 3*time.Millisecond, srv{err: e})
+			w.exchange(at+2*time.Second, c3, s, 0, 3*time.Millisecond, srv{err: e})
+		}
+	}
+	fs := w.a.Findings()
+	f := has(t, fs, "falseticker", s3.String())
+	if !strings.Contains(f.Detail, "+899ms from the consensus of 3 servers") {
+		t.Fatal(f.Detail)
+	}
+	if f := has(t, fs, "clock-error", c1.String()); !strings.Contains(f.Detail, "+2.00s") {
+		t.Fatal(f.Detail)
+	}
+	has(t, fs, "offset", c2.String())
+	for _, f := range fs {
+		if f.Subject == c3.String() {
+			t.Fatalf("c3 is fine: %+v", f)
+		}
+	}
+	if fs[0].Level != Bad {
+		t.Fatal("worst first")
+	}
+	if c, _ := w.a.Client(c3); c.Worst != "" || !near(c.Offset, 0, time.Millisecond) {
+		t.Fatalf("%+v", c)
+	}
+	if s, _ := w.a.Server(s3); s.Worst != Bad {
+		t.Fatal(s.Worst)
+	}
+}
+
+const sitePolicy = `server 192.0.2.1 name ntp1 stratum 2
+server 192.0.2.2 name ntp2 stratum 2
+max-offset 10ms
+max-jitter 5ms
+max-delay 30ms
+max-distance 100ms
+auth symmetric
+`
+
+func TestFormatting(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		500 * time.Microsecond: "500µs", 2500 * time.Microsecond: "2.50ms", 250 * time.Millisecond: "250ms", 1500 * time.Millisecond: "1.50s",
+	} {
+		if Short(d) != want {
+			t.Errorf("%s: %s", d, Short(d))
+		}
+	}
+	if Signed(-3*time.Millisecond) != "−3.00ms" || Signed(time.Second) != "+1.00s" {
+		t.Fatal(Signed(-3 * time.Millisecond))
+	}
+	if Dur(3*24*time.Hour) != "3 days" || Dur(5*time.Hour) != "5 hours" || Dur(10*time.Minute) != "10 minutes" || Dur(30*time.Second) != "30 s" {
+		t.Fatal("dur")
+	}
+	if Rank(Bad) <= Rank(Warn) || Rank(Warn) <= Rank(Info) || Rank("x") != 0 {
+		t.Fatal("rank")
+	}
+	if CheckFor("nope").Level != Warn || CheckFor("monlist").Level != Bad {
+		t.Fatal("catalog")
+	}
+	if len(Checks) != 25 {
+		t.Fatal(len(Checks))
+	}
+}
