@@ -207,6 +207,7 @@ ul.plain { margin: 8px 0; padding-left: 18px; }
 .token-form { display: flex; gap: 12px; align-items: center; }
 .actions { display: flex; gap: 6px; }
 .tip { position: fixed; z-index: 20; background: #0f1012; border: 1px solid var(--line-2); padding: 8px 11px; font-size: 12.5px; pointer-events: none; max-width: 300px; display: grid; gap: 2px; }
+.tip[hidden] { display: none; }
 .tip strong { font-weight: 600; }
 .tip .bad { color: var(--bad); } .tip .warn { color: var(--warn); }
 
