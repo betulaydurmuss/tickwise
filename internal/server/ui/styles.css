@@ -93,7 +93,8 @@ section { border-top: 1px solid var(--line); padding-top: 18px; margin-top: 30px
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
 td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-th.num, td.num { text-align: right; font-family: var(--mono); font-size: 12.5px; }
+th.num, td.num { text-align: right; }
+td.num { font-family: var(--mono); font-size: 12.5px; }
 tbody tr:hover td { background: rgba(110, 231, 154, 0.03); }
 td.empty { color: var(--muted); text-align: center; padding: 22px; }
 tr.dim td { color: var(--muted); }
