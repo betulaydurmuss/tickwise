@@ -340,6 +340,7 @@ func Frames() []Frame {
 	}
 
 	g.control()
+	g.attacks()
 	g.noiseTraffic()
 
 	sort.SliceStable(g.frames, func(i, j int) bool { return g.frames[i].At < g.frames[j].At })
@@ -373,6 +374,31 @@ func (g *gen) control() {
 		for j := range 6 {
 			g.send(at+time.Duration(j+1)*200*time.Microsecond, s, v, ntp.Private{Version: 2, Response: true, More: j < 5, Impl: 3, Request: ntp.ReqMonGetList1,
 				Items: 6, ItemSize: 72, Data: g.bytes(432)}.Marshal())
+		}
+	}
+}
+
+// attacks forges replies to two desktops and scans the servers.
+func (g *gen) attacks() {
+	// Replies in ntp1's name that answer nothing, three hours fast.
+	for i := range 6 {
+		at := 400*time.Second + time.Duration(i)*1500*time.Millisecond
+		now := Start.Add(at)
+		m := ntp.Message{Version: 4, Mode: ntp.ModeServer, Stratum: 1, RefID: ref("GPS"), Orig: ntp.TimeOf(now.Add(-time.Duration(g.rng.Int64N(int64(time.Hour))))),
+			Recv: ntp.TimeOf(now.Add(3 * time.Hour)), Xmit: ntp.TimeOf(now.Add(3 * time.Hour))}
+		g.send(at, netip.AddrPortFrom(ntp1.addr, ntp.Port), netip.AddrPortFrom(a("192.0.2.12"), 123), m.Marshal())
+	}
+	// And from the forger itself, to a desktop that never asked it.
+	for i := range 3 {
+		at := 430*time.Second + time.Duration(i)*time.Second
+		now := Start.Add(at)
+		m := ntp.Message{Version: 4, Mode: ntp.ModeServer, Stratum: 1, RefID: ref("GPS"), Orig: ntp.TimeOf(now), Recv: ntp.TimeOf(now.Add(-2 * time.Hour)), Xmit: ntp.TimeOf(now.Add(-2 * time.Hour))}
+		g.send(at, netip.AddrPortFrom(forger, ntp.Port), netip.AddrPortFrom(a("192.0.2.13"), 123), m.Marshal())
+	}
+	// A scanner sends junk to port 123.
+	for i, b := range [][]byte{make([]byte, 48), append([]byte{0x3b}, make([]byte, 47)...), {0xe3, 0x00, 0x04}, []byte("GET / HTTP/1.0\r\n\r\n")} {
+		for k, s := range []netip.Addr{ntp1.addr, ntp2.addr, ntp3.addr} {
+			g.send(450*time.Second+time.Duration(i*3+k)*100*time.Millisecond, netip.AddrPortFrom(scanner, 61000), netip.AddrPortFrom(s, ntp.Port), b)
 		}
 	}
 }
